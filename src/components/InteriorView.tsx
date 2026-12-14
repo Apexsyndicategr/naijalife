@@ -61,6 +61,7 @@ import {
   executeServerTransfer,
 } from '../services/economyService';
 import { formatNaira } from '../utils/formatNaira';
+import { parseMinorString, minorToMajorNumber, subtractMinorUnits, majorToMinor } from '../utils/bigMoney';
 
 export interface InteriorViewProps {
   location: {
@@ -237,7 +238,8 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
     unlockKey?: string;
     profilePatch?: Partial<UserProfile>;
   }): Promise<boolean> => {
-    const totalAvail = (userProfile.cashNaira || 0) + (userProfile.bankNaira || 0);
+    const curKobo = parseMinorString(userProfile.ngnKobo, (userProfile.cashNaira || 0) + (userProfile.bankNaira || 0));
+    const totalAvail = minorToMajorNumber(curKobo);
     if (!userProfile.isOwner && totalAvail < params.costNGN) {
       onShowToast(`Insufficient funds! Need ${formatNaira(params.costNGN)}`);
       triggerSound?.('alert');
@@ -257,6 +259,8 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
       onUpdateUserProfile?.({
         ...userProfile,
         ...(params.profilePatch || {}),
+        ngnKobo: res.account.ngnKobo ?? userProfile.ngnKobo,
+        cadCents: res.account.cadCents ?? userProfile.cadCents,
         bankNaira: res.account.bankNaira,
         cashNaira: res.account.cashNaira,
         bankCAD: res.account.bankCAD,
@@ -275,9 +279,8 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
       return false;
     }
 
-    if (params.costNGN > 0) {
-      onUpdateMoney?.(-params.costNGN);
-    }
+    const nextKobo = subtractMinorUnits(curKobo, majorToMinor(params.costNGN));
+    const nextMajor = minorToMajorNumber(nextKobo);
     const receipt: BankReceipt = {
       id: `rcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       title: params.title,
@@ -291,9 +294,13 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
       onUpdateUserProfile({
         ...userProfile,
         ...(params.profilePatch || {}),
-        bankNaira: Math.max(0, (userProfile.bankNaira || 0) - params.costNGN),
+        ngnKobo: nextKobo,
+        cashNaira: 0,
+        bankNaira: nextMajor,
         receipts: [receipt, ...(userProfile.receipts || [])].slice(0, 60),
       });
+    } else if (params.costNGN > 0) {
+      onUpdateMoney?.(-params.costNGN);
     }
     return true;
   };

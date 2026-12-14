@@ -23,6 +23,7 @@ import {
 import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { getAuthBearerHeaders } from '../services/economyService';
+import { LAPTOP_CATALOG } from '../data/laptopCatalog';
 
 export interface LaptopOSProps {
   isOpen: boolean;
@@ -144,7 +145,7 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
   const [activeWindow, setActiveWindow] = useState<WindowId>('coding');
   const [startMenuOpen, setStartMenuOpen] = useState(false);
   const [wallpaper, setWallpaper] = useState<'aurora' | 'matrix' | 'sunset'>('aurora');
-  const [catalog, setCatalog] = useState<any[]>([]);
+  const [catalog, setCatalog] = useState<any[]>(LAPTOP_CATALOG);
   const [selectedChallengeId, setSelectedChallengeId] = useState<string>(CODING_CHALLENGES[0].id);
   const [codeDraft, setCodeDraft] = useState<string>(CODING_CHALLENGES[0].starterCode);
   const [consoleOutput, setConsoleOutput] = useState<string>('Ready. Write your function and click Run Tests.');

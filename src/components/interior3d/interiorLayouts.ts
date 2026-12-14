@@ -39,6 +39,7 @@ export interface WallRect {
 
 export interface InteractivePropSpec {
   id: string;
+  furnitureId?: string;
   label: string;
   actionType:
     | 'exit_door'
@@ -390,35 +391,195 @@ export function buildInteriorBlueprint(params: {
     // Add player-placed custom furniture items if persisted!
     const customFurniture: PlacedFurnitureItem[] = params.houseLayout?.placedFurniture || [];
     for (const pf of customFurniture) {
+      const fid = pf.furnitureId;
+      let actionType: InteractivePropSpec['actionType'] = 'sit_sofa';
+      let propMeshType: InteractivePropSpec['propMeshType'] = 'sofa';
+      let propW = 1.6;
+      let propD = 1.2;
+      let collides = true;
+      let accentHex = 0x10b981;
+
+      switch (fid) {
+        case 'liv_ps5_disc':
+          actionType = 'watch_tv';
+          propMeshType = 'tv';
+          propW = 1.5;
+          propD = 0.7;
+          accentHex = 0x2563eb;
+          break;
+        case 'liv_gaming_pc':
+          actionType = 'work_desk';
+          propMeshType = 'office_desk';
+          propW = 1.7;
+          propD = 0.85;
+          accentHex = 0xa855f7;
+          break;
+        case 'liv_oled_tv':
+          actionType = 'watch_tv';
+          propMeshType = 'tv';
+          propW = 2.2;
+          propD = 0.65;
+          accentHex = 0x0ea5e9;
+          break;
+        case 'liv_leather_sofa':
+          actionType = 'sit_sofa';
+          propMeshType = 'sofa';
+          propW = 2.6;
+          propD = 1.3;
+          accentHex = 0x451a03;
+          break;
+        case 'liv_soundbar':
+          actionType = 'watch_tv';
+          propMeshType = 'tv';
+          propW = 1.6;
+          propD = 0.6;
+          accentHex = 0x18181b;
+          break;
+        case 'liv_chandelier':
+          actionType = 'toggle_lights';
+          propMeshType = 'lamp';
+          propW = 1.4;
+          propD = 1.4;
+          collides = false;
+          accentHex = 0xfef08a;
+          break;
+        case 'kit_fridge_double':
+          actionType = 'use_fridge';
+          propMeshType = 'fridge';
+          propW = 1.15;
+          propD = 0.95;
+          accentHex = 0xdbeafe;
+          break;
+        case 'kit_smart_cooker':
+        case 'kit_yam_pounder':
+        case 'kit_microwave':
+          actionType = 'use_stove';
+          propMeshType = 'stove';
+          propW = fid === 'kit_smart_cooker' ? 1.5 : 0.9;
+          propD = 0.85;
+          accentHex = 0x94a3b8;
+          break;
+        case 'kit_marble_island':
+          actionType = 'use_stove';
+          propMeshType = 'dining_table';
+          propW = 2.4;
+          propD = 1.25;
+          accentHex = 0xf8fafc;
+          break;
+        case 'bath_jacuzzi':
+        case 'bath_rain_shower':
+        case 'bath_smart_toilet':
+          actionType = 'use_shower';
+          propMeshType = 'shower';
+          propW = fid === 'bath_jacuzzi' ? 2.1 : fid === 'bath_smart_toilet' ? 0.8 : 1.4;
+          propD = fid === 'bath_jacuzzi' ? 1.5 : fid === 'bath_smart_toilet' ? 0.85 : 1.4;
+          accentHex = 0x38bdf8;
+          break;
+        case 'bath_egyptian_towels':
+          actionType = 'use_shower';
+          propMeshType = 'lamp';
+          propW = 1.0;
+          propD = 0.7;
+          collides = false;
+          accentHex = 0xfef3c7;
+          break;
+        case 'room_king_bed':
+          actionType = 'sleep_bed';
+          propMeshType = 'bed';
+          propW = 2.5;
+          propD = 2.2;
+          accentHex = 0x065f46;
+          break;
+        case 'room_inverter_ac':
+          actionType = 'toggle_lights';
+          propMeshType = 'lamp';
+          propW = 1.3;
+          propD = 0.45;
+          collides = false;
+          accentHex = 0xe0f2fe;
+          break;
+        case 'room_wardrobe':
+          actionType = 'open_wardrobe';
+          propMeshType = 'wardrobe';
+          propW = 2.0;
+          propD = 0.85;
+          accentHex = 0xcbd5e1;
+          break;
+        case 'room_persian_rug':
+          actionType = 'sit_sofa';
+          propMeshType = 'sofa';
+          propW = 2.4;
+          propD = 1.8;
+          collides = false;
+          accentHex = 0x991b1b;
+          break;
+        case 'comf_pure_inverter':
+        case 'comf_solar_array':
+        case 'comf_generator_mikano':
+          actionType = 'toggle_lights';
+          propMeshType = 'storage_crate';
+          propW = fid === 'comf_generator_mikano' ? 2.1 : 1.3;
+          propD = fid === 'comf_generator_mikano' ? 1.25 : 0.85;
+          accentHex = fid === 'comf_generator_mikano' ? 0xeab308 : fid === 'comf_solar_array' ? 0x1d4ed8 : 0x0284c7;
+          break;
+        case 'comf_massage_chair':
+        case 'comf_herman_miller':
+          actionType = 'sit_sofa';
+          propMeshType = 'salon_chair';
+          propW = 1.1;
+          propD = 1.2;
+          accentHex = fid === 'comf_massage_chair' ? 0x7c2d12 : 0x27272a;
+          break;
+        case 'comf_treadmill_gym':
+          actionType = 'gym_workout';
+          propMeshType = 'treadmill';
+          propW = 1.1;
+          propD = 2.0;
+          accentHex = 0xef4444;
+          break;
+        case 'lux_steinway_piano':
+          actionType = 'watch_tv';
+          propMeshType = 'dining_table';
+          propW = 2.1;
+          propD = 1.85;
+          accentHex = 0xf59e0b;
+          break;
+        default:
+          actionType =
+            pf.category === 'kitchen'
+              ? 'use_fridge'
+              : pf.category === 'bathroom'
+              ? 'use_shower'
+              : pf.category === 'room'
+              ? 'sleep_bed'
+              : 'sit_sofa';
+          propMeshType =
+            pf.category === 'kitchen'
+              ? 'fridge'
+              : pf.category === 'bathroom'
+              ? 'shower'
+              : pf.category === 'room'
+              ? 'bed'
+              : pf.name.toLowerCase().includes('tv')
+              ? 'tv'
+              : 'sofa';
+          break;
+      }
+
       props.push({
         id: `custom_${pf.instanceId}`,
+        furnitureId: fid,
         label: `${pf.name} (Placed)`,
-        actionType:
-          pf.category === 'kitchen'
-            ? 'use_fridge'
-            : pf.category === 'bathroom'
-            ? 'use_shower'
-            : pf.category === 'room'
-            ? 'sleep_bed'
-            : 'sit_sofa',
-        propMeshType:
-          pf.category === 'kitchen'
-            ? 'fridge'
-            : pf.category === 'bathroom'
-            ? 'shower'
-            : pf.category === 'room'
-            ? 'bed'
-            : pf.name.toLowerCase().includes('tv')
-            ? 'tv'
-            : 'sofa',
+        actionType,
+        propMeshType,
         x: pf.x,
         z: pf.z,
         rotationY: pf.rotationY,
-        w: 1.6,
-        d: 1.2,
-        collides: true,
+        w: propW,
+        d: propD,
+        collides,
         roomName: 'Custom Decor',
-        accentHex: 0x10b981,
+        accentHex,
       });
     }
 

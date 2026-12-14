@@ -14,7 +14,7 @@ import {
   ensureAccountMinorUnits,
   syncNumericMirrors,
 } from './src/server/economyEngine.ts';
-import { SnapchatEngine } from './src/server/snapchatEngine.ts';
+import { NaijaChatEngine } from './src/server/snapchatEngine.ts';
 import { FamilyEngine } from './src/server/familyEngine.ts';
 import {
   CANADA_PROVINCES_TERRITORIES_GOV,
@@ -415,75 +415,11 @@ const DB_DIR = path.resolve(__dirname, 'server_data');
 const CITIZENS_FILE = path.resolve(DB_DIR, 'citizens.json');
 const NEPA_FILE = path.resolve(DB_DIR, 'nepa_grid.json');
 const BROADCAST_FILE = path.resolve(DB_DIR, 'broadcast_track.json');
-const SNAP_USERS_FILE = path.resolve(DB_DIR, 'snapchat_users.json');
-const SNAP_MESSAGES_FILE = path.resolve(DB_DIR, 'snapchat_messages.json');
 
 interface CitizenRecord {
   profile: any;
   updatedAt: string;
 }
-
-interface SnapUserRecord {
-  snapUsername: string;
-  displayName: string;
-  citizenUsername: string;
-  password?: string;
-  isSnapPlus?: boolean;
-  snapScore: number;
-  streaks: Record<string, { days: number; lastInteracted: number }>;
-}
-
-function loadSnapUsers(): Record<string, SnapUserRecord> {
-  try {
-    if (fs.existsSync(SNAP_USERS_FILE)) {
-      return JSON.parse(fs.readFileSync(SNAP_USERS_FILE, 'utf-8'));
-    }
-  } catch (err) {
-    console.error('Error loading snap users:', err);
-  }
-  return {};
-}
-
-function saveSnapUsers(users: Record<string, SnapUserRecord>) {
-  try {
-    if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
-    fs.writeFileSync(SNAP_USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error saving snap users:', err);
-  }
-}
-
-function loadSnapMessages(): any[] {
-  try {
-    if (fs.existsSync(SNAP_MESSAGES_FILE)) {
-      return JSON.parse(fs.readFileSync(SNAP_MESSAGES_FILE, 'utf-8'));
-    }
-  } catch (err) {
-    console.error('Error loading snap messages:', err);
-  }
-  return [];
-}
-
-function saveSnapMessages(msgs: any[]) {
-  try {
-    if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
-    fs.writeFileSync(SNAP_MESSAGES_FILE, JSON.stringify(msgs.slice(0, 500), null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error saving snap messages:', err);
-  }
-}
-
-let snapchatUsersDB: Record<string, SnapUserRecord> = loadSnapUsers();
-let snapMessagesDB: {
-  id: string;
-  fromUser: string;
-  toUser: string;
-  caption: string;
-  filterUsed?: string;
-  timestamp: number;
-  timeStr: string;
-  isOpened: boolean;
-}[] = loadSnapMessages();
 
 let globalRefreshCounter = 1;
 
@@ -780,10 +716,6 @@ app.post('/api/auth/reset-all-accounts', async (req, res) => {
   }
   citizensDB = {};
   saveCitizensDB({});
-  snapchatUsersDB = {};
-  saveSnapUsers({});
-  snapMessagesDB = [];
-  saveSnapMessages([]);
   communitySubmissions.length = 0;
   globalRefreshCounter++;
   return res.json({ success: true, count: 0 });
@@ -818,7 +750,7 @@ app.post('/api/owner/global-refresh', async (req, res) => {
     success: true,
     message: 'Global sync complete! Refreshed Naija Life Central Servers & NEPA telemetry.',
     globalRefreshCounter,
-    totalSnapUsers: Object.keys(snapchatUsersDB).length,
+    totalChatUsers: Object.keys(naijaChatEngine.state.accounts).length,
   });
 });
 
@@ -891,7 +823,7 @@ app.post('/api/nepa/toggle', async (req, res) => {
 // 7. AUTHORITATIVE SERVER ECONOMY, BIGINT MINOR UNITS, TRANSFERS & IMMIGRATION
 // =========================================================================
 const economyEngine = new EconomyEngine(DB_DIR);
-const snapchatEngine = new SnapchatEngine(DB_DIR);
+const naijaChatEngine = new NaijaChatEngine(DB_DIR);
 const familyEngine = new FamilyEngine(DB_DIR);
 const civicMarketEngine = new CivicAndMarketEngine(DB_DIR);
 const lifestyleEngine = new LifestyleEngine(DB_DIR);
@@ -1077,7 +1009,7 @@ app.post('/api/economy/sync-account', async (req, res) => {
   mirrorAccountToCitizensDB(acc);
   economyEngine.save();
   saveCitizensDB(citizensDB);
-  snapchatEngine.ensureAccount(acc.usernameLower, clientProfile.citizenName || acc.username, isOwner);
+  naijaChatEngine.ensureAccount(acc.usernameLower, clientProfile.citizenName || acc.username, isOwner);
 
   return res.json({
     success: true,
@@ -1087,12 +1019,157 @@ app.post('/api/economy/sync-account', async (req, res) => {
   });
 });
 
+async function ensureBackendAccount(
+  tokenUser: VerifiedFirebaseUser,
+  clientProfile: Record<string, any> = {}
+): Promise<ServerEconomyAccount> {
+  const { uid, email, emailVerified, idToken } = tokenUser;
+  let acc = economyEngine.store.accountsByUid[uid];
+  if (acc) return acc;
+
+  const userDoc = await fetchFirestoreUserFields(uid, idToken);
+  const usernameRaw = String(clientProfile.username || userDoc?.usernameLower || uid.slice(0, 12)).trim();
+  const usernameLower = usernameRaw.toLowerCase();
+  const isOwner =
+    emailVerified &&
+    email === OWNER_EMAIL &&
+    (userDoc?.usernameLower === OWNER_USERNAME || usernameLower === OWNER_USERNAME);
+
+  const legacyCitizen = citizensDB[usernameLower]?.profile;
+  const acctNum =
+    String(clientProfile.walletAccountNumber || legacyCitizen?.walletAccountNumber || '').trim() ||
+    economyEngine.generateAccountNumber(uid);
+  const spawnState = String(clientProfile.spawnStateId || legacyCitizen?.spawnStateId || 'lagos');
+
+  const initialNgnKobo = isOwner
+    ? OWNER_INITIAL_NGN_KOBO
+    : typeof clientProfile.ngnKobo === 'string' && /^\d+$/.test(clientProfile.ngnKobo)
+    ? clientProfile.ngnKobo
+    : typeof legacyCitizen?.ngnKobo === 'string' && /^\d+$/.test(legacyCitizen.ngnKobo)
+    ? legacyCitizen.ngnKobo
+    : (
+        majorToMinor(legacyCitizen?.bankNaira ?? clientProfile.bankNaira ?? 100000) +
+        majorToMinor(legacyCitizen?.cashNaira ?? clientProfile.cashNaira ?? 50000)
+      ).toString();
+
+  const initialCadCents = isOwner
+    ? OWNER_INITIAL_CAD_CENTS
+    : typeof clientProfile.cadCents === 'string' && /^\d+$/.test(clientProfile.cadCents)
+    ? clientProfile.cadCents
+    : typeof legacyCitizen?.cadCents === 'string' && /^\d+$/.test(legacyCitizen.cadCents)
+    ? legacyCitizen.cadCents
+    : majorToMinor(legacyCitizen?.bankCAD ?? clientProfile.bankCAD ?? 0).toString();
+
+  acc = {
+    uid,
+    username: usernameRaw,
+    usernameLower,
+    walletAccountNumber: acctNum,
+    isOwner,
+    ngnKobo: initialNgnKobo,
+    cadCents: initialCadCents,
+    savingsNgnKobo: majorToMinor(legacyCitizen?.savingsBalanceNGN ?? clientProfile.savingsBalanceNGN ?? 0).toString(),
+    savingsCadCents: majorToMinor(legacyCitizen?.savingsCAD ?? clientProfile.savingsCAD ?? 0).toString(),
+    bankNaira: 0,
+    cashNaira: 0,
+    bankCAD: 0,
+    savingsBalanceNGN: 0,
+    savingsCAD: 0,
+    loanBalanceNGN: Number(legacyCitizen?.loanBalanceNGN ?? clientProfile.loanBalanceNGN ?? 0),
+    spawnStateId: spawnState,
+    lastLocationStateId: String(clientProfile.lastLocationStateId || legacyCitizen?.lastLocationStateId || spawnState),
+    currentCountry: String(clientProfile.currentCountry || legacyCitizen?.currentCountry || 'nigeria').toLowerCase(),
+    migratedToNigeriaOriginalStateV1: Boolean(clientProfile.migratedToNigeriaOriginalStateV1 ?? true),
+    immigrationStatus: String(clientProfile.immigrationStatus || 'NIGERIA_RESIDENT'),
+    ownedClothing: Array.isArray(clientProfile.ownedClothing) ? clientProfile.ownedClothing : [],
+    ownedHairstyles: Array.isArray(clientProfile.ownedHairstyles) ? clientProfile.ownedHairstyles : [],
+    furnitureBought: Array.isArray(clientProfile.furnitureBought) ? clientProfile.furnitureBought : [],
+    ownedDocuments: Array.isArray(clientProfile.ownedDocuments) ? clientProfile.ownedDocuments : [],
+    ownedLaptops: Array.isArray(clientProfile.ownedLaptops) ? clientProfile.ownedLaptops : [],
+    activeLaptopId: String(clientProfile.activeLaptopId || ''),
+    codingXp: Number(clientProfile.codingXp || 0),
+    codingLevel: Number(clientProfile.codingLevel || 1),
+    completedCodingChallenges: Array.isArray(clientProfile.completedCodingChallenges) ? clientProfile.completedCodingChallenges : [],
+    completedCyberMissions: Array.isArray(clientProfile.completedCyberMissions) ? clientProfile.completedCyberMissions : [],
+    businesses: [],
+    receipts: Array.isArray(clientProfile.receipts) ? clientProfile.receipts.slice(0, 200) : [],
+    alerts: Array.isArray(clientProfile.alerts) ? clientProfile.alerts.slice(0, 100) : [],
+    lastBusinessCollectByDate: {},
+    snapPlusExpiresAt: Number(clientProfile.snapPlusExpiresAt || 0),
+    predictionPoints: Number(clientProfile.predictionPoints || 0),
+    updatedAt: new Date().toISOString(),
+  };
+
+  ensureAccountMinorUnits(acc, isOwner);
+  economyEngine.store.accountsByUid[uid] = acc;
+  economyEngine.store.uidByUsername[acc.usernameLower] = uid;
+  economyEngine.store.uidByAccountNumber[acc.walletAccountNumber] = uid;
+  mirrorAccountToCitizensDB(acc);
+  economyEngine.save();
+  saveCitizensDB(citizensDB);
+  return acc;
+}
+
+app.get('/api/bank/lookup', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(tokenRes.status || 401).json({ found: false, error: 'Authentication required.' });
+  }
+  const targetInput = String(req.query.identifier || '').replace(/^@/, '').trim();
+  if (!targetInput) return res.json({ found: false });
+
+  const localAcc = economyEngine.resolveAccount(targetInput);
+  if (localAcc) {
+    return res.json({
+      found: true,
+      uid: localAcc.uid,
+      username: localAcc.username,
+      walletAccountNumber: localAcc.walletAccountNumber,
+    });
+  }
+
+  const targetLower = targetInput.toLowerCase();
+  const citizenHit = citizensDB[targetLower]?.profile;
+  if (citizenHit?.uid) {
+    return res.json({
+      found: true,
+      uid: citizenHit.uid,
+      username: citizenHit.username || targetInput,
+      walletAccountNumber: citizenHit.walletAccountNumber || economyEngine.generateAccountNumber(citizenHit.uid),
+    });
+  }
+
+  if (FIREBASE_CONFIG.projectId) {
+    try {
+      const dbId = encodeURIComponent(FIREBASE_CONFIG.firestoreDatabaseId || '(default)');
+      const uResp = await fetch(
+        `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/${dbId}/documents/usernames/${encodeURIComponent(targetLower)}`
+      );
+      if (uResp.ok) {
+        const uJson = (await uResp.json()) as { fields?: { uid?: { stringValue?: string }; username?: { stringValue?: string } } };
+        const fUid = uJson.fields?.uid?.stringValue;
+        const fUsername = uJson.fields?.username?.stringValue || targetInput;
+        if (fUid) {
+          return res.json({
+            found: true,
+            uid: fUid,
+            username: fUsername,
+            walletAccountNumber: economyEngine.generateAccountNumber(fUid),
+          });
+        }
+      }
+    } catch {}
+  }
+
+  return res.json({ found: false });
+});
+
 app.post('/api/bank/transfer', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) {
     return res.status(tokenRes.status || 401).json({ error: tokenRes.error || 'Authentication required.' });
   }
-  const { requestId, recipientIdentifier, recipientUsername, amount, currency = 'NGN', note = 'Naija Pay Transfer' } = req.body || {};
+  const { requestId, txId, recipientIdentifier, recipientUsername, amount, currency = 'NGN', note = 'Naija Pay Transfer' } = req.body || {};
 
   const targetInput = String(recipientIdentifier || recipientUsername || '').replace(/^@/, '').trim();
   const amountMinor = majorToMinor(amount);
@@ -1100,10 +1177,7 @@ app.post('/api/bank/transfer', async (req, res) => {
     return res.status(400).json({ error: 'Valid recipient (@username or Account ID) and positive amount are required.' });
   }
 
-  const senderAcc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!senderAcc) {
-    return res.status(401).json({ error: 'Authenticated sender account not initialized yet. Please retry.' });
-  }
+  const senderAcc = await ensureBackendAccount(tokenRes.user, { username: req.body?.senderUsername });
 
   let recipientAcc = economyEngine.resolveAccount(targetInput);
   const targetLower = targetInput.toLowerCase();
@@ -1120,26 +1194,35 @@ app.post('/api/bank/transfer', async (req, res) => {
         const fUsername = uJson.fields?.username?.stringValue || targetInput;
         if (fUid) {
           const isRecOwner = fUsername.toLowerCase() === OWNER_USERNAME;
-          const acctNum = economyEngine.generateAccountNumber(fUid);
+          const legacyRec = citizensDB[targetLower]?.profile;
+          const acctNum = legacyRec?.walletAccountNumber || economyEngine.generateAccountNumber(fUid);
           recipientAcc = {
             uid: fUid,
             username: fUsername,
             usernameLower: targetLower,
             walletAccountNumber: acctNum,
             isOwner: isRecOwner,
-            ngnKobo: isRecOwner ? OWNER_INITIAL_NGN_KOBO : majorToMinor(150000).toString(),
-            cadCents: isRecOwner ? OWNER_INITIAL_CAD_CENTS : '0',
-            savingsNgnKobo: '0',
-            savingsCadCents: '0',
-            bankNaira: isRecOwner ? 9.99e23 : 150000,
+            ngnKobo: isRecOwner
+              ? OWNER_INITIAL_NGN_KOBO
+              : typeof legacyRec?.ngnKobo === 'string' && /^\d+$/.test(legacyRec.ngnKobo)
+              ? legacyRec.ngnKobo
+              : majorToMinor(legacyRec?.bankNaira ?? 150000).toString(),
+            cadCents: isRecOwner
+              ? OWNER_INITIAL_CAD_CENTS
+              : typeof legacyRec?.cadCents === 'string' && /^\d+$/.test(legacyRec.cadCents)
+              ? legacyRec.cadCents
+              : majorToMinor(legacyRec?.bankCAD ?? 0).toString(),
+            savingsNgnKobo: majorToMinor(legacyRec?.savingsBalanceNGN ?? 0).toString(),
+            savingsCadCents: majorToMinor(legacyRec?.savingsCAD ?? 0).toString(),
+            bankNaira: isRecOwner ? 9.99e23 : Number(legacyRec?.bankNaira ?? 150000),
             cashNaira: 0,
-            bankCAD: isRecOwner ? 9.99e23 : 0,
-            savingsBalanceNGN: 0,
-            savingsCAD: 0,
+            bankCAD: isRecOwner ? 9.99e23 : Number(legacyRec?.bankCAD ?? 0),
+            savingsBalanceNGN: Number(legacyRec?.savingsBalanceNGN ?? 0),
+            savingsCAD: Number(legacyRec?.savingsCAD ?? 0),
             loanBalanceNGN: 0,
-            spawnStateId: 'lagos',
-            lastLocationStateId: 'lagos',
-            currentCountry: 'nigeria',
+            spawnStateId: legacyRec?.spawnStateId || 'lagos',
+            lastLocationStateId: legacyRec?.lastLocationStateId || 'lagos',
+            currentCountry: legacyRec?.currentCountry || 'nigeria',
             migratedToNigeriaOriginalStateV1: true,
             immigrationStatus: 'NIGERIA_RESIDENT',
             ownedClothing: [],
@@ -1153,8 +1236,8 @@ app.post('/api/bank/transfer', async (req, res) => {
             completedCodingChallenges: [],
             completedCyberMissions: [],
             businesses: [],
-            receipts: [],
-            alerts: [],
+            receipts: Array.isArray(legacyRec?.receipts) ? legacyRec.receipts : [],
+            alerts: Array.isArray(legacyRec?.alerts) ? legacyRec.alerts : [],
             lastBusinessCollectByDate: {},
             predictionPoints: 0,
             updatedAt: new Date().toISOString(),
@@ -1181,6 +1264,7 @@ app.post('/api/bank/transfer', async (req, res) => {
     amountMinor,
     note,
     requestId,
+    txId,
   });
 
   if (!txResult.success) {
@@ -1199,6 +1283,7 @@ app.post('/api/economy/fx-exchange', async (req, res) => {
   if (!tokenRes.ok || !tokenRes.user) {
     return res.status(tokenRes.status || 401).json({ error: tokenRes.error || 'Authentication required.' });
   }
+  await ensureBackendAccount(tokenRes.user);
   const { requestId, direction, amount } = req.body || {};
   const amountMinor = majorToMinor(amount);
   const fxRes = economyEngine.atomicFxExchange({
@@ -1220,6 +1305,7 @@ app.post('/api/economy/savings', async (req, res) => {
   if (!tokenRes.ok || !tokenRes.user) {
     return res.status(tokenRes.status || 401).json({ error: tokenRes.error || 'Authentication required.' });
   }
+  await ensureBackendAccount(tokenRes.user);
   const { requestId, currency = 'NGN', action = 'deposit', amount } = req.body || {};
   const resSav = economyEngine.atomicSavingsTransfer({
     uid: tokenRes.user.uid,
@@ -1241,6 +1327,7 @@ app.post('/api/economy/spend', async (req, res) => {
   if (!tokenRes.ok || !tokenRes.user) {
     return res.status(tokenRes.status || 401).json({ error: tokenRes.error || 'Authentication required.' });
   }
+  await ensureBackendAccount(tokenRes.user);
   const { requestId, currency = 'NGN', amount, title = 'Game Purchase', category = 'general' } = req.body || {};
   const deb = economyEngine.debitMinor({
     uid: tokenRes.user.uid,
@@ -1261,6 +1348,7 @@ app.post('/api/economy/purchase', async (req, res) => {
   if (!tokenRes.ok || !tokenRes.user) {
     return res.status(tokenRes.status || 401).json({ error: tokenRes.error || 'Authentication required.' });
   }
+  await ensureBackendAccount(tokenRes.user);
   const { requestId, itemId, title, category, amountNGN, unlockKey, unlockType } = req.body || {};
   const deb = economyEngine.debitMinor({
     uid: tokenRes.user.uid,
@@ -1294,8 +1382,7 @@ app.post('/api/economy/business-collect', async (req, res) => {
     return res.status(tokenRes.status || 401).json({ error: tokenRes.error || 'Authentication required.' });
   }
   const { requestId, businessId, businessName, dailyRevenueNGN, currency = 'NGN' } = req.body || {};
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
 
   const bizKey = String(businessId || '').trim();
   const todayWat = getWatClock().dateStr;
@@ -1330,6 +1417,7 @@ app.post('/api/immigration/apply-canada', async (req, res) => {
   if (!tokenRes.ok || !tokenRes.user) {
     return res.status(tokenRes.status || 401).json({ error: tokenRes.error || 'Authentication required.' });
   }
+  await ensureBackendAccount(tokenRes.user);
   const {
     requestId,
     fullName,
@@ -1339,6 +1427,7 @@ app.post('/api/immigration/apply-canada', async (req, res) => {
     intendedDuration,
     employmentStatus,
     financialInfo,
+    targetProvince,
   } = req.body || {};
 
   const cleanName = String(fullName || '').trim();
@@ -1353,11 +1442,39 @@ app.post('/api/immigration/apply-canada', async (req, res) => {
     return res.status(400).json({ error: 'All Canada Visa application fields must be completed.' });
   }
 
+  const purposeStr = String(travelPurpose);
+  const feeForPurpose =
+    purposeStr === 'Tourism'
+      ? 250000
+      : purposeStr === 'Study'
+      ? 650000
+      : purposeStr === 'Work'
+      ? 950000
+      : CANADA_VISA_FEE_NGN;
+
+  const permitType =
+    purposeStr === 'Tourism'
+      ? 'visa'
+      : purposeStr === 'Study'
+      ? 'study_permit'
+      : purposeStr === 'Work'
+      ? 'work_permit'
+      : 'residence_permit';
+
+  const permitTitle =
+    purposeStr === 'Tourism'
+      ? 'Canada Visitor Visa (IRCC TRV V-1)'
+      : purposeStr === 'Study'
+      ? 'Canada Study Permit & DLI Authorization'
+      : purposeStr === 'Work'
+      ? 'Canada Employer-Specific / PNP Work Permit'
+      : 'Canada Permanent Residence & Landing Permit';
+
   const deb = economyEngine.debitMinor({
     uid: tokenRes.user.uid,
     currency: 'NGN',
-    amountMinor: majorToMinor(CANADA_VISA_FEE_NGN),
-    title: `Canada Visa & Passport Processing (${travelPurpose})`,
+    amountMinor: majorToMinor(feeForPurpose),
+    title: `Canada Immigration Fee (${purposeStr})`,
     category: 'immigration',
     recipientOrSender: 'IRCC Canada High Commission',
     requestId,
@@ -1378,24 +1495,24 @@ app.post('/api/immigration/apply-canada', async (req, res) => {
       issueDate: nowStr,
       expiryDate: '10 Years',
       status: 'Valid',
-      desc: `Issued to ${cleanName} (${currentNigerianState} Origin) by Nigeria Immigration Service.`,
+      desc: `Simulated In-Game Document · Issued to ${cleanName} (${currentNigerianState} Origin) by NIS.`,
     });
   }
   docsToAdd.push({
     id: `doc_can_${Date.now()}`,
-    type: 'visa',
-    title: `Canada ${String(travelPurpose)} Visa (IRCC Electronic Travel Approval)`,
+    type: permitType,
+    title: permitTitle,
     country: 'Canada',
     documentNumber: `IRCC-CA-${Math.floor(10000000 + Math.random() * 89999999)}`,
     issueDate: nowStr,
     expiryDate: String(intendedDuration),
-    status: 'Active',
-    visaType: String(travelPurpose),
-    desc: `Applicant: ${cleanName} (Age ${numAge}) • Origin: ${currentNigerianState} • Status: ${employmentStatus} • Funds Verified: ${financialInfo}`,
+    status: purposeStr === 'Permanent Relocation' ? 'Permanent' : 'Active',
+    visaType: purposeStr,
+    desc: `Simulated In-Game Document · Applicant: ${cleanName} (Age ${numAge}) • Origin: ${currentNigerianState} • Destination: ${targetProvince || 'Toronto (Ontario)'} • ${employmentStatus}`,
   });
 
-  acc.ownedDocuments = [...acc.ownedDocuments.filter((d) => !(d.country === 'Canada' && d.type === 'visa')), ...docsToAdd];
-  acc.immigrationStatus = 'CANADA_VISA_APPROVED';
+  acc.ownedDocuments = [...acc.ownedDocuments.filter((d) => !(d.country === 'Canada' && d.type === permitType)), ...docsToAdd];
+  acc.immigrationStatus = purposeStr === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED';
   economyEngine.save();
   mirrorAccountToCitizensDB(acc);
   saveCitizensDB(citizensDB);
@@ -1416,8 +1533,7 @@ app.post('/api/immigration/apply-canada', async (req, res) => {
 app.get('/api/business/state', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const watClock = getWatClock();
   const settlements = economyEngine.settleAllBusinessesAt830Wat().find((r) => r.uid === acc.uid)?.settlements || [];
   return res.json({
@@ -1433,8 +1549,7 @@ app.post('/api/business/create', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
   const { name, typeId, typeName, country = 'nigeria', startupCost, dailyRevenue, dailyExpenses = 0, requestId } = req.body || {};
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const cleanName = String(name || '').trim().slice(0, 60);
   if (cleanName.length < 2) return res.status(400).json({ error: 'Business name is required.' });
   const region: 'nigeria' | 'canada' = country === 'canada' ? 'canada' : 'nigeria';
@@ -1476,8 +1591,7 @@ app.post('/api/business/action', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
   const { businessId, action, upgradeName, requestId } = req.body || {};
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const biz = acc.businesses.find((b) => b.id === businessId);
   if (!biz) return res.status(404).json({ error: 'Business not found.' });
 
@@ -1815,135 +1929,174 @@ app.delete('/api/broadcast/music', async (req, res) => {
 
 
 // =========================================================================
-// 8. FULL SNAPCHAT ECOSYSTEM, FAMILY, INVEST, GOV, PREDICTIONS, LAPTOPS, RIDE, PETS, INSURANCE
+// 8. FULL NAIJA CHAT ECOSYSTEM, FAMILY, INVEST, GOV, PREDICTIONS, LAPTOPS, RIDE, PETS, INSURANCE
 // =========================================================================
 
-// ---- SNAPCHAT & SNAPCHAT PLUS ----
-app.get('/api/snapchat/users', (req, res) => {
+// ---- NAIJA CHAT & NAIJA CHAT PLUS ----
+app.get('/api/naijachat/users', (req, res) => {
   const onlineSet = new Set(realtimeHub.getOnlineUsernames());
   const byUsername = new Map<string, any>();
 
   for (const acc of Object.values(economyEngine.store.accountsByUid)) {
-    const snap = snapchatEngine.ensureAccount(acc.usernameLower, acc.username, acc.isOwner);
+    const nc = naijaChatEngine.ensureAccount(acc.usernameLower, acc.username, acc.isOwner);
     byUsername.set(acc.usernameLower, {
       username: acc.username,
       usernameLower: acc.usernameLower,
-      displayName: snap.displayName,
-      bio: snap.bio,
-      avatarEmoji: snap.avatarEmoji,
-      isSnapPlus: snap.isSnapPlus && snap.snapPlusExpiresAt > Date.now(),
-      snapScore: snap.snapScore,
+      displayName: nc.displayName,
+      bio: nc.bio,
+      avatarEmoji: nc.avatarEmoji,
+      isPlusActive: nc.isPlusActive && nc.plusExpiresAt > Date.now(),
+      chatScore: nc.chatScore,
       online: onlineSet.has(acc.usernameLower),
       country: acc.currentCountry,
       state: acc.lastLocationStateId || acc.spawnStateId || 'lagos',
     });
   }
-  for (const s of Object.values(snapchatEngine.state.accounts)) {
-    if (!byUsername.has(s.usernameLower)) {
-      byUsername.set(s.usernameLower, {
-        username: s.snapUsername,
-        usernameLower: s.usernameLower,
-        displayName: s.displayName,
-        bio: s.bio,
-        avatarEmoji: s.avatarEmoji,
-        isSnapPlus: s.isSnapPlus && s.snapPlusExpiresAt > Date.now(),
-        snapScore: s.snapScore,
-        online: onlineSet.has(s.usernameLower),
+  for (const nc of Object.values(naijaChatEngine.state.accounts)) {
+    if (!byUsername.has(nc.usernameLower)) {
+      byUsername.set(nc.usernameLower, {
+        username: nc.chatUsername,
+        usernameLower: nc.usernameLower,
+        displayName: nc.displayName,
+        bio: nc.bio,
+        avatarEmoji: nc.avatarEmoji,
+        isPlusActive: nc.isPlusActive && nc.plusExpiresAt > Date.now(),
+        chatScore: nc.chatScore,
+        online: onlineSet.has(nc.usernameLower),
         country: 'nigeria',
         state: 'lagos',
       });
     }
   }
   const users = Array.from(byUsername.values());
-  return res.json({ users, citizens: users, snapUsers: users });
+  return res.json({ users, citizens: users });
 });
 
-app.get('/api/snapchat/state', (req, res) => {
-  const username = String(req.query.username || '').toLowerCase().trim();
+app.get('/api/naijachat/state', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  let username = String(req.query.username || '').toLowerCase().trim();
+  let updatedAccount: any = null;
+  let renewalNotice: string | undefined;
+
+  if (tokenRes.ok && tokenRes.user) {
+    const econAcc = await ensureBackendAccount(tokenRes.user);
+    if (!username) username = econAcc.usernameLower;
+    if (econAcc.usernameLower === username) {
+      const renewal = naijaChatEngine.processSundayRenewalIfDue({
+        uid: econAcc.uid,
+        username: econAcc.usernameLower,
+        economy: economyEngine,
+      });
+      if (renewal.renewed) {
+        updatedAccount = renewal.economyAccount;
+        renewalNotice = 'Naija Chat Plus weekly renewal (₦10,000) processed for Sunday WAT.';
+      } else if (renewal.suspended) {
+        renewalNotice = 'Naija Chat Plus weekly renewal skipped due to insufficient balance (₦10,000 needed). Membership paused.';
+      }
+    }
+  }
   if (!username) return res.status(400).json({ error: 'username required' });
-  const profile = snapchatEngine.ensureAccount(username);
-  const messages = snapchatEngine.getMessagesForUser(username);
-  const stories = snapchatEngine.getVisibleStories(username);
-  const groups = Object.values(snapchatEngine.state.groups).filter((g) => g.members.includes(username));
+  const profile = naijaChatEngine.ensureAccount(username);
+  const messages = naijaChatEngine.getMessagesForUser(username);
+  const stories = naijaChatEngine.getVisibleStories(username);
+  const groups = Object.values(naijaChatEngine.state.groups).filter((g) => g.members.includes(username));
   const onlineUsers = realtimeHub.getOnlineUsernames();
-  return res.json({ success: true, profile, messages, stories, groups, onlineUsers });
+  return res.json({
+    success: true,
+    profile,
+    messages,
+    stories,
+    groups,
+    onlineUsers,
+    account: updatedAccount,
+    renewalNotice,
+  });
 });
 
-app.post('/api/snapchat/profile', async (req, res) => {
+app.post('/api/naijachat/profile', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const uname = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  if (!uname) return res.status(400).json({ error: 'Username required.' });
-  const updated = snapchatEngine.updateProfile(uname, req.body || {});
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const updated = naijaChatEngine.updateProfile(acc.usernameLower, req.body || {});
   return res.json({ success: true, profile: updated });
 });
 
-app.post('/api/snapchat/friend-request', async (req, res) => {
+app.post('/api/naijachat/friend-request', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const fromUser = acc?.usernameLower || String(req.body?.fromUsername || '').toLowerCase().trim();
-  const resFr = snapchatEngine.sendFriendRequest(fromUser, String(req.body?.toUsername || ''));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const resFr = naijaChatEngine.sendFriendRequest(acc.usernameLower, String(req.body?.toUsername || ''));
   if (!resFr.ok) return res.status(400).json({ error: resFr.error });
   return res.json({ success: true, profile: resFr.fromAcc });
 });
 
-app.post('/api/snapchat/friend-respond', async (req, res) => {
+app.post('/api/naijachat/friend-respond', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const actorUser = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const resRsp = snapchatEngine.respondFriendRequest(actorUser, String(req.body?.requesterUsername || ''), Boolean(req.body?.accept));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const resRsp = naijaChatEngine.respondFriendRequest(
+    acc.usernameLower,
+    String(req.body?.requesterUsername || ''),
+    Boolean(req.body?.accept)
+  );
   return res.json({ success: true, profile: resRsp.fromAcc });
 });
 
-app.post('/api/snapchat/block', async (req, res) => {
+app.post('/api/naijachat/block', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const actorUser = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const updated = snapchatEngine.toggleBlock(actorUser, String(req.body?.targetUsername || ''), Boolean(req.body?.block));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const updated = naijaChatEngine.toggleBlock(
+    acc.usernameLower,
+    String(req.body?.targetUsername || ''),
+    Boolean(req.body?.block)
+  );
   return res.json({ success: true, profile: updated });
 });
 
-app.post('/api/snapchat/report', async (req, res) => {
+app.post('/api/naijachat/report', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const reporter = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const rep = snapchatEngine.fileReport(reporter, String(req.body?.targetUsername || ''), String(req.body?.reason || ''));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const rep = naijaChatEngine.fileReport(
+    acc.usernameLower,
+    String(req.body?.targetUsername || ''),
+    String(req.body?.reason || '')
+  );
   return res.json({ success: true, report: rep });
 });
 
-app.post('/api/snapchat/groups', async (req, res) => {
+app.post('/api/naijachat/groups', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const creator = acc?.usernameLower || String(req.body?.creator || '').toLowerCase().trim();
-  const resGrp = snapchatEngine.createGroup(creator, String(req.body?.name || ''), Array.isArray(req.body?.members) ? req.body.members : []);
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const resGrp = naijaChatEngine.createGroup(
+    acc.usernameLower,
+    String(req.body?.name || ''),
+    Array.isArray(req.body?.members) ? req.body.members : []
+  );
   if (!resGrp.ok) return res.status(400).json({ error: resGrp.error });
   return res.json({ success: true, group: resGrp.group });
 });
 
-app.get('/api/snapchat/messages', (req, res) => {
+app.get('/api/naijachat/messages', (req, res) => {
   const username = String(req.query.username || '').toLowerCase().trim();
   if (!username) return res.json({ messages: [] });
-  return res.json({ messages: snapchatEngine.getMessagesForUser(username) });
+  return res.json({ messages: naijaChatEngine.getMessagesForUser(username) });
 });
 
-app.post('/api/snapchat/send', async (req, res) => {
+app.post('/api/naijachat/send', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const fromUser = acc?.usernameLower || String(req.body?.fromUsername || req.body?.fromUser || '').toLowerCase().trim();
-  const sendRes = snapchatEngine.sendMessage({
-    fromUser,
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const sendRes = naijaChatEngine.sendMessage({
+    fromUser: acc.usernameLower,
     toUser: req.body?.toUsername || req.body?.toUser,
     groupId: req.body?.groupId,
     text: req.body?.text ?? req.body?.caption,
     mediaDataUrl: req.body?.mediaDataUrl,
     mediaType: req.body?.mediaType,
+    durationSecs: req.body?.durationSecs,
     filterUsed: req.body?.filterUsed,
     disappearSeconds: req.body?.disappearSeconds,
     replyToStoryId: req.body?.replyToStoryId,
@@ -1952,32 +2105,37 @@ app.post('/api/snapchat/send', async (req, res) => {
   return res.json({ success: true, message: sendRes.message });
 });
 
-app.post('/api/snapchat/read', async (req, res) => {
+app.post('/api/naijachat/read', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const reader = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const messages = snapchatEngine.markThreadRead(reader, String(req.body?.peerOrGroupId || ''), Boolean(req.body?.isGroup));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const messages = naijaChatEngine.markThreadRead(
+    acc.usernameLower,
+    String(req.body?.peerOrGroupId || ''),
+    Boolean(req.body?.isGroup)
+  );
   return res.json({ success: true, messages });
 });
 
-app.post('/api/snapchat/react', async (req, res) => {
+app.post('/api/naijachat/react', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const actor = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const resReact = snapchatEngine.reactMessage(actor, String(req.body?.messageId || ''), String(req.body?.emoji || '❤️'));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const resReact = naijaChatEngine.reactMessage(
+    acc.usernameLower,
+    String(req.body?.messageId || ''),
+    String(req.body?.emoji || '❤️')
+  );
   if (!resReact.ok) return res.status(404).json({ error: 'Message not found' });
   return res.json({ success: true, message: resReact.message });
 });
 
-app.post('/api/snapchat/stories', async (req, res) => {
+app.post('/api/naijachat/stories', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const author = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const resSty = snapchatEngine.postStory({
-    author,
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const resSty = naijaChatEngine.postStory({
+    author: acc.usernameLower,
     caption: String(req.body?.caption || ''),
     mediaDataUrl: req.body?.mediaDataUrl,
     mediaType: req.body?.mediaType,
@@ -1989,36 +2147,36 @@ app.post('/api/snapchat/stories', async (req, res) => {
   return res.json({ success: true, story: resSty.story });
 });
 
-app.post('/api/snapchat/stories/view', async (req, res) => {
+app.post('/api/naijachat/stories/view', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const viewer = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const story = snapchatEngine.viewStory(viewer, String(req.body?.storyId || ''));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const story = naijaChatEngine.viewStory(acc.usernameLower, String(req.body?.storyId || ''));
   return res.json({ success: true, story });
 });
 
-app.post('/api/snapchat/stories/react', async (req, res) => {
+app.post('/api/naijachat/stories/react', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const viewer = acc?.usernameLower || String(req.body?.username || '').toLowerCase().trim();
-  const story = snapchatEngine.reactStory(viewer, String(req.body?.storyId || ''), String(req.body?.emoji || '🔥'));
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const story = naijaChatEngine.reactStory(
+    acc.usernameLower,
+    String(req.body?.storyId || ''),
+    String(req.body?.emoji || '🔥')
+  );
   return res.json({ success: true, story });
 });
 
-app.post('/api/snapchat/plus', async (req, res) => {
+app.post('/api/naijachat/plus', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
-  const currency: 'NGN' | 'CAD' = req.body?.currency === 'CAD' ? 'CAD' : 'NGN';
-  const sub = snapchatEngine.subscribeSnapPlus({
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const sub = naijaChatEngine.subscribeNaijaChatPlus({
     uid: acc.uid,
     username: acc.usernameLower,
-    currency,
     economy: economyEngine,
     requestId: req.body?.requestId,
+    confirmed: Boolean(req.body?.confirmed),
   });
   if (!sub.ok) return res.status(400).json({ error: sub.error });
   mirrorAccountToCitizensDB(acc);
@@ -2031,12 +2189,27 @@ app.post('/api/snapchat/plus', async (req, res) => {
   });
 });
 
+app.post('/api/naijachat/plus/cancel', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const cancelled = req.body?.cancelled !== undefined ? Boolean(req.body.cancelled) : true;
+  const resCancel = naijaChatEngine.updatePlusCancellation(acc.usernameLower, cancelled);
+  return res.json({
+    success: true,
+    profile: resCancel.account,
+    message: cancelled
+      ? 'Naija Chat Plus auto-renewal cancelled. Benefits remain active until the end of your paid Sunday cycle.'
+      : 'Naija Chat Plus Sunday auto-renewal resumed.',
+  });
+});
+
 // ---- FAMILY APP ----
 app.get('/api/family/state', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  const uname = acc?.usernameLower || String(req.query.username || '').toLowerCase().trim();
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const uname = acc.usernameLower || String(req.query.username || '').toLowerCase().trim();
   const bundle = familyEngine.getUserFamilyBundle(uname);
   const allCitizens = Object.values(economyEngine.store.accountsByUid).map((c) => ({
     username: c.username,
@@ -2049,8 +2222,7 @@ app.get('/api/family/state', async (req, res) => {
 app.post('/api/family/create', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resCreate = familyEngine.createFamily({
     username: acc.usernameLower,
     displayName: acc.username,
@@ -2065,8 +2237,7 @@ app.post('/api/family/create', async (req, res) => {
 app.post('/api/family/invite', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resInv = familyEngine.sendInvite({
     fromUsername: acc.usernameLower,
     toUsername: String(req.body?.toUsername || ''),
@@ -2081,8 +2252,7 @@ app.post('/api/family/invite', async (req, res) => {
 app.post('/api/family/respond', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resRsp = familyEngine.respondInvite({
     actorUsername: acc.usernameLower,
     actorDisplayName: acc.username,
@@ -2096,8 +2266,7 @@ app.post('/api/family/respond', async (req, res) => {
 app.post('/api/family/role', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resRole = familyEngine.updateMemberRole(acc.usernameLower, String(req.body?.targetUsername || ''), req.body?.role);
   if (!resRole.ok) return res.status(400).json({ error: resRole.error });
   return res.json({ success: true, family: resRole.family });
@@ -2106,8 +2275,7 @@ app.post('/api/family/role', async (req, res) => {
 app.post('/api/family/event', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resEvt = familyEngine.addActivityOrEvent({
     actorUsername: acc.usernameLower,
     title: String(req.body?.title || ''),
@@ -2121,8 +2289,7 @@ app.post('/api/family/event', async (req, res) => {
 app.post('/api/family/rsvp', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resRsvp = familyEngine.rsvpEvent(acc.usernameLower, String(req.body?.eventId || ''), req.body?.status || 'going');
   if (!resRsvp.ok) return res.status(400).json({ error: resRsvp.error });
   return res.json({ success: true, family: resRsvp.family });
@@ -2131,8 +2298,7 @@ app.post('/api/family/rsvp', async (req, res) => {
 app.post('/api/family/leave', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   familyEngine.leaveFamily(acc.usernameLower);
   return res.json({ success: true });
 });
@@ -2141,12 +2307,14 @@ app.post('/api/family/leave', async (req, res) => {
 app.get('/api/invest/snapshot', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   return res.json({ success: true, ...civicMarketEngine.getMarketSnapshot(tokenRes.user.uid) });
 });
 
 app.post('/api/invest/trade', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resTrade = civicMarketEngine.executeTrade({
     uid: tokenRes.user.uid,
     symbol: String(req.body?.symbol || ''),
@@ -2168,6 +2336,9 @@ app.post('/api/invest/trade', async (req, res) => {
 app.get('/api/gov/elections', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   const uid = tokenRes.ok && tokenRes.user ? tokenRes.user.uid : '';
+  if (tokenRes.ok && tokenRes.user) {
+    await ensureBackendAccount(tokenRes.user);
+  }
   return res.json({
     success: true,
     nigeriaJurisdictions: NIGERIA_STATES_GOV,
@@ -2183,8 +2354,7 @@ app.get('/api/gov/elections', async (req, res) => {
 app.post('/api/gov/declare', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resDecl = civicMarketEngine.declareCandidacy({
     uid: acc.uid,
     username: acc.username,
@@ -2203,6 +2373,7 @@ app.post('/api/gov/declare', async (req, res) => {
 app.post('/api/gov/announce', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resAnn = civicMarketEngine.publishCampaignAnnouncement(tokenRes.user.uid, String(req.body?.electionId || ''), String(req.body?.text || ''));
   if (!resAnn.ok) return res.status(400).json({ error: resAnn.error });
   return res.json({ success: true, election: resAnn.election });
@@ -2211,6 +2382,7 @@ app.post('/api/gov/announce', async (req, res) => {
 app.post('/api/gov/vote', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resVote = civicMarketEngine.castVote(tokenRes.user.uid, String(req.body?.electionId || ''), String(req.body?.candidateId || ''));
   if (!resVote.ok) return res.status(400).json({ error: resVote.error });
   return res.json({ success: true, election: resVote.election });
@@ -2243,8 +2415,7 @@ app.get('/api/predictions/state', async (req, res) => {
 app.post('/api/predictions/submit', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resSub = civicMarketEngine.submitFreePrediction({
     uid: acc.uid,
     username: acc.username,
@@ -2259,8 +2430,7 @@ app.post('/api/predictions/submit', async (req, res) => {
 app.get('/api/laptops/state', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
-  if (!acc) return res.status(404).json({ error: 'Account not initialized.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
   return res.json({
     success: true,
     catalog: LAPTOP_CATALOG,
@@ -2277,6 +2447,7 @@ app.get('/api/laptops/state', async (req, res) => {
 app.post('/api/laptops/buy', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resBuy = lifestyleEngine.buyLaptop({
     uid: tokenRes.user.uid,
     laptopId: String(req.body?.laptopId || ''),
@@ -2291,6 +2462,7 @@ app.post('/api/laptops/buy', async (req, res) => {
 app.post('/api/laptops/coding-complete', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resCode = lifestyleEngine.recordCodingCompletion({
     uid: tokenRes.user.uid,
     challengeId: String(req.body?.challengeId || ''),
@@ -2309,6 +2481,7 @@ app.post('/api/laptops/coding-complete', async (req, res) => {
 app.get('/api/rides/state', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   return res.json({
     success: true,
     companies: RIDE_COMPANIES,
@@ -2319,12 +2492,15 @@ app.get('/api/rides/state', async (req, res) => {
 app.post('/api/rides/book', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resBook = lifestyleEngine.bookRide({
     uid: tokenRes.user.uid,
     companyId: req.body?.companyId,
     pickup: String(req.body?.pickup || ''),
     destination: String(req.body?.destination || ''),
     distanceKm: Number(req.body?.distanceKm || 6),
+    trafficMultiplier: Number(req.body?.trafficMultiplier || 1.0),
+    trafficLabel: String(req.body?.trafficLabel || 'Standard Flow'),
     country: req.body?.country === 'canada' ? 'canada' : 'nigeria',
     economy: economyEngine,
     requestId: req.body?.requestId,
@@ -2345,6 +2521,7 @@ app.post('/api/rides/status', async (req, res) => {
 app.get('/api/pets/state', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   return res.json({
     success: true,
     catalog: PET_CATALOG,
@@ -2355,6 +2532,7 @@ app.get('/api/pets/state', async (req, res) => {
 app.post('/api/pets/buy', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resBuy = lifestyleEngine.buyPet({
     uid: tokenRes.user.uid,
     speciesId: String(req.body?.speciesId || ''),
@@ -2370,6 +2548,7 @@ app.post('/api/pets/buy', async (req, res) => {
 app.post('/api/pets/care', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resCare = lifestyleEngine.carePet({
     uid: tokenRes.user.uid,
     petId: String(req.body?.petId || ''),
@@ -2385,6 +2564,7 @@ app.post('/api/pets/care', async (req, res) => {
 app.get('/api/insurance/state', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   return res.json({
     success: true,
     plans: INSURANCE_PLANS,
@@ -2395,6 +2575,7 @@ app.get('/api/insurance/state', async (req, res) => {
 app.post('/api/insurance/buy', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
   const resBuy = lifestyleEngine.buyPolicy({
     uid: tokenRes.user.uid,
     planId: String(req.body?.planId || ''),
@@ -2409,7 +2590,7 @@ app.post('/api/insurance/buy', async (req, res) => {
 app.post('/api/insurance/claim', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
+  const acc = await ensureBackendAccount(tokenRes.user);
   const resClaim = lifestyleEngine.submitClaim({
     uid: tokenRes.user.uid,
     policyId: String(req.body?.policyId || ''),

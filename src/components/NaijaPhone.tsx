@@ -18,7 +18,6 @@ import {
   CreditCard,
   Send,
   RefreshCw,
-  Phone,
   CheckCircle2,
   AlertCircle,
   Sparkles,
@@ -54,8 +53,6 @@ import {
   Users,
   User,
   Compass,
-  Mic,
-  MicOff,
   Image,
   Palette,
   Check,
@@ -64,7 +61,6 @@ import {
   Activity,
   FileText,
   BadgeCheck,
-  Bot,
   MessageSquarePlus,
   Trash2,
   LogOut,
@@ -105,7 +101,9 @@ import {
   removeOwnerBroadcastTrack,
   repairAndActivateOwnerAccount,
   requestCitizenEmailUpdate,
+  resolveFirestoreRecipientByUsername,
   sendPasswordReset,
+  sendTransferViaFirestoreInbox,
   setCitizenSuspensionStatus,
   syncProfileToCloud,
   updateCitizenPassword,
@@ -185,7 +183,7 @@ import {
   CourseLesson,
   StudentCourseProgress,
 } from '../data/courseCurriculum';
-import { SnapchatApp } from './SnapchatApp';
+import { NaijaChatApp } from './NaijaChatApp';
 import { FamilyApp } from './FamilyApp';
 import { BusinessApp } from './BusinessApp';
 import { InvestApp } from './InvestApp';
@@ -194,6 +192,8 @@ import { NaijaRideApp } from './NaijaRideApp';
 import { PetsApp } from './PetsApp';
 import { InsuranceApp } from './InsuranceApp';
 import { NaijaBetPredictionsApp } from './NaijaBetPredictionsApp';
+import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog';
+import { LaptopBrandArt } from './LaptopBrandArt';
 import {
   EXPANDED_105_WALLPAPERS,
   getDefaultWallpaperForPhoneModel,
@@ -243,6 +243,7 @@ import {
   executeServerPurchase,
   executeServerSavings,
   executeServerTransfer,
+  lookupBankRecipient,
 } from '../services/economyService';
 
 export function formatFullNairaNumber(amount: number): string {
@@ -306,6 +307,9 @@ export interface NaijaPhoneProps {
   onLogout?: () => void;
   triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
   currentStateId?: string;
+  currentLocationLabel?: string;
+  trafficLabel?: string;
+  trafficMultiplier?: number;
   gameHour?: number;
   gameDay?: number;
   onInterstateTravel?: (targetState: any, fare: number) => void;
@@ -324,11 +328,12 @@ export interface NaijaPhoneProps {
   cloudSyncStatus?: 'synced' | 'syncing' | 'conflict' | 'offline';
   onTriggerCloudSync?: () => Promise<void> | void;
   onOwnerResetAllProgress?: (freshOwnerProfile: UserProfile) => void;
+  onOpenLaptopOS?: () => void;
 }
 
 export type PhoneAppType =
   | 'home'
-  | 'snapchat'
+  | 'naijachat'
   | 'government'
   | 'flight'
   | 'business'
@@ -338,8 +343,6 @@ export type PhoneAppType =
   | 'cars'
   | 'luxury'
   | 'pets'
-  | 'messenger'
-  | 'call'
   | 'eatery'
   | 'groceries'
   | 'courses'
@@ -402,6 +405,9 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   onLogout,
   triggerSound,
   currentStateId,
+  currentLocationLabel,
+  trafficLabel,
+  trafficMultiplier,
   gameHour,
   gameDay,
   onInterstateTravel,
@@ -413,6 +419,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   cloudSyncStatus = 'synced',
   onTriggerCloudSync,
   onOwnerResetAllProgress,
+  onOpenLaptopOS,
 }) => {
   const [currentApp, setCurrentApp] = useState<PhoneAppType>(initialApp);
 
@@ -650,9 +657,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   const [phoneBrandFilter, setPhoneBrandFilter] = useState<string>('All');
   const [phoneSearchQuery, setPhoneSearchQuery] = useState<string>('');
   const [deviceStoreTab, setDeviceStoreTab] = useState<'phones' | 'laptops'>('phones');
-  const [laptopCatalog, setLaptopCatalog] = useState<any[]>([]);
+  const [laptopCatalog, setLaptopCatalog] = useState<LaptopCatalogItem[]>(LAPTOP_CATALOG);
+  const [laptopSearchQuery, setLaptopSearchQuery] = useState<string>('');
+  const [laptopBrandFilter, setLaptopBrandFilter] = useState<string>('All');
+  const [laptopTierFilter, setLaptopTierFilter] = useState<string>('All');
+  const [selectedLaptopSpec, setSelectedLaptopSpec] = useState<LaptopCatalogItem | null>(null);
   const [laptopBusy, setLaptopBusy] = useState<boolean>(false);
-  const [snapUnreadCount, setSnapUnreadCount] = useState<number>(0);
+  const [naijaChatUnreadCount, setNaijaChatUnreadCount] = useState<number>(0);
 
   // Suggestions & Complaints state
   const [suggestionTab, setSuggestionTab] = useState<'submit' | 'my_submissions' | 'owner_inbox'>('submit');
@@ -686,12 +697,12 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
 
   // Documents App State
   const [documentsFilter, setDocumentsFilter] = useState<'all' | 'canada' | 'nigeria'>('all');
+  const [documentsCategory, setDocumentsCategory] = useState<
+    'all' | 'passport' | 'visa' | 'residence_permit' | 'work_permit' | 'study_permit' | 'travel_ticket' | 'other'
+  >('all');
 
-  // Immigration Interactive Assessment & Direct Canada Visa Application State
-  const [selectedImmigrationItem, setSelectedImmigrationItem] = useState<any | null>(null);
+  // Immigration 10-Step Canada Visa Application State
   const [visaAnswerDest, setVisaAnswerDest] = useState<string>('Toronto (Ontario)');
-  const [visaAnswerStream, setVisaAnswerStream] = useState<string>('Federal Skilled Worker (Express Entry)');
-  const [visaAnswerFunds, setVisaAnswerFunds] = useState<string>('Certified Settlement Funds Available');
   const [canadaFormName, setCanadaFormName] = useState<string>(
     `${userProfile?.firstName || ''} ${userProfile?.lastName || ''}`.trim()
   );
@@ -704,6 +715,9 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   const [canadaFormEmployment, setCanadaFormEmployment] = useState<string>('Software / Skilled Professional');
   const [canadaFormFinancials, setCanadaFormFinancials] = useState<string>('Verified Liquid Balance & Tax Clearance');
   const [isSubmittingCanadaVisa, setIsSubmittingCanadaVisa] = useState<boolean>(false);
+  const [immWizardStep, setImmWizardStep] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7>(1);
+  const [immTrackingStage, setImmTrackingStage] = useState<'Idle' | 'Submitted' | 'Under Review' | 'Security & Medical Cleared' | 'Approved'>('Idle');
+  const [immSubmittedRef, setImmSubmittedRef] = useState<string | null>(null);
 
 
   // Empire Biz & Invest Sub-Tabs
@@ -949,7 +963,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   const [ownerBroadcastTrack, setOwnerBroadcastTrack] = useState<string>('');
   const [isUploadingBroadcast, setIsUploadingBroadcast] = useState<boolean>(false);
 
-  // Load Laptop catalog when Device Store opens
+  // Load Laptop catalog when Device Store opens (merging server with local 80-laptop catalog)
   useEffect(() => {
     if (!isOpen || currentApp !== 'phones' || deviceStoreTab !== 'laptops') return;
     (async () => {
@@ -957,10 +971,14 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
         const headers = await getAuthBearerHeaders();
         const resp = await fetch('/api/laptops/state', { headers });
         const data = await resp.json();
-        if (resp.ok && data.success && Array.isArray(data.catalog)) {
+        if (resp.ok && data.success && Array.isArray(data.catalog) && data.catalog.length >= LAPTOP_CATALOG.length) {
           setLaptopCatalog(data.catalog);
+        } else {
+          setLaptopCatalog(LAPTOP_CATALOG);
         }
-      } catch {}
+      } catch {
+        setLaptopCatalog(LAPTOP_CATALOG);
+      }
     })();
   }, [isOpen, currentApp, deviceStoreTab]);
 
@@ -992,213 +1010,6 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   const handlePhonePointerUp = () => {
     setIsPhoneDragging(false);
   };
-
-  // =========================================================================
-  // MESSENGER / CHAT: REAL "MY AI" + USERNAME SEARCH
-  // =========================================================================
-  const [activeChatTab, setActiveChatTab] = useState<'my_ai' | 'dm'>('my_ai');
-  const [activeDmUser, setActiveDmUser] = useState<string>('');
-  const [usernameSearchQuery, setUsernameSearchQuery] = useState<string>('');
-  const [chatInput, setChatInput] = useState<string>('');
-  const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
-
-  const [aiChatHistory, setAiChatHistory] = useState<{ sender: 'me' | 'ai'; text: string; time: string }[]>([
-    {
-      sender: 'ai',
-      text: "How far my guy! I am My AI, your personal intelligent assistant in Naija Life. You can ask me any question—casual greetings, business tips, life advice, or questions about Nigeria. What's on your mind today?",
-      time: 'Just now',
-    },
-  ]);
-
-  const [dmThreads, setDmThreads] = useState<Record<string, { sender: 'me' | 'them'; text: string; time: string }[]>>({});
-
-  const handleSendAiMessage = async () => {
-    if (!chatInput.trim() || isAiLoading) return;
-    const userMsg = chatInput.trim();
-    setChatInput('');
-    const newHistory = [...aiChatHistory, { sender: 'me' as const, text: userMsg, time: liveRealTime || 'Just now' }];
-    setAiChatHistory(newHistory);
-    setIsAiLoading(true);
-
-    try {
-      const response = await fetch('/api/ai-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: userMsg }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setAiChatHistory((prev) => [
-          ...prev,
-          { sender: 'ai' as const, text: data.reply || 'No wahala! How else can I help you?', time: liveRealTime || 'Just now' },
-        ]);
-      } else {
-        throw new Error('API request failed');
-      }
-    } catch {
-      // Friendly fallback
-      setAiChatHistory((prev) => [
-        ...prev,
-        {
-          sender: 'ai' as const,
-          text: `How far! That's a great question about "${userMsg}". In Naija Life, keep making smart investments, attend to your daily hustle, and level up your skills in the Academy app!`,
-          time: liveRealTime || 'Just now',
-        },
-      ]);
-    } finally {
-      setIsAiLoading(false);
-      onUpdateStats({ happiness: 4 });
-      triggerSound?.('coin');
-    }
-  };
-
-  const handleSendDmMessage = () => {
-    if (!chatInput.trim() || !activeDmUser) return;
-    const text = chatInput.trim();
-    setChatInput('');
-    const current = dmThreads[activeDmUser] || [];
-    const updated = {
-      ...dmThreads,
-      [activeDmUser]: [
-        ...current,
-        { sender: 'me' as const, text, time: liveRealTime || 'Just now' },
-      ],
-    };
-    setDmThreads(updated);
-    onShowToast(`💬 Sent message to @${activeDmUser}`);
-    onUpdateStats({ happiness: 3 });
-    triggerSound?.('coin');
-  };
-
-  // =========================================================================
-  // PHONE CALL APP: USERNAME SEARCH + WORKING MICROPHONE AUDIO WAVEFORM
-  // =========================================================================
-  const [callUsernameSearch, setCallUsernameSearch] = useState<string>('');
-
-  const allRegisteredUsers = useMemo(() => {
-    try {
-      const usersObj = getStoredUsers();
-      return Object.values(usersObj)
-        .map((u) => u.profile)
-        .filter((p) => p && p.username?.toLowerCase() !== userProfile?.username?.toLowerCase());
-    } catch {
-      return [];
-    }
-  }, [userProfile?.username]);
-
-  const matchingCallUsers = useMemo(() => {
-    if (!callUsernameSearch.trim()) return [];
-    const q = callUsernameSearch.trim().toLowerCase().replace(/^@/, '');
-    return allRegisteredUsers.filter(
-      (u) =>
-        u.username?.toLowerCase().includes(q) ||
-        u.firstName?.toLowerCase().includes(q) ||
-        u.lastName?.toLowerCase().includes(q)
-    );
-  }, [allRegisteredUsers, callUsernameSearch]);
-
-  const matchingMsgUsers = useMemo(() => {
-    if (!usernameSearchQuery.trim()) return [];
-    const q = usernameSearchQuery.trim().toLowerCase().replace(/^@/, '');
-    return allRegisteredUsers.filter(
-      (u) =>
-        u.username?.toLowerCase().includes(q) ||
-        u.firstName?.toLowerCase().includes(q) ||
-        u.lastName?.toLowerCase().includes(q)
-    );
-  }, [allRegisteredUsers, usernameSearchQuery]);
-
-  const [activeCallUser, setActiveCallUser] = useState<string | null>(null);
-  const [callDurationSecs, setCallDurationSecs] = useState<number>(0);
-  const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
-  const [micAudioVolume, setMicAudioVolume] = useState<number>(0);
-  const [micErrorMsg, setMicErrorMsg] = useState<string | null>(null);
-
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const animFrameRef = useRef<number | null>(null);
-
-  const startVoiceCall = async (targetUsername: string) => {
-    if (!targetUsername.trim()) return;
-    setActiveCallUser(targetUsername.trim());
-    setCallDurationSecs(0);
-    setMicErrorMsg(null);
-    setIsMicMuted(false);
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      audioContextRef.current = audioCtx;
-
-      const source = audioCtx.createMediaStreamSource(stream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 64;
-      source.connect(analyser);
-
-      const dataArr = new Uint8Array(analyser.frequencyBinCount);
-      const pollVolume = () => {
-        analyser.getByteFrequencyData(dataArr);
-        let sum = 0;
-        for (let i = 0; i < dataArr.length; i++) sum += dataArr[i];
-        const avg = sum / dataArr.length;
-        setMicAudioVolume(Math.min(100, Math.round((avg / 128) * 100)));
-        animFrameRef.current = requestAnimationFrame(pollVolume);
-      };
-      pollVolume();
-
-      onShowToast(`📞 Connected live call with @${targetUsername}! Speak into your mic.`);
-      triggerSound?.('success');
-    } catch (err: any) {
-      console.warn('Microphone permission info:', err);
-      setMicErrorMsg('Microphone access requested. Please enable mic permissions so you can speak live!');
-      onShowToast(`📞 Call initiated with @${targetUsername}`);
-    }
-  };
-
-  const endVoiceCall = () => {
-    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-    }
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(() => {});
-      audioContextRef.current = null;
-    }
-    setActiveCallUser(null);
-    setCallDurationSecs(0);
-    setMicAudioVolume(0);
-    onShowToast('Call ended.');
-  };
-
-  const toggleMicMute = () => {
-    if (mediaStreamRef.current) {
-      const newMuted = !isMicMuted;
-      mediaStreamRef.current.getAudioTracks().forEach((track) => {
-        track.enabled = !newMuted;
-      });
-      setIsMicMuted(newMuted);
-    }
-  };
-
-  useEffect(() => {
-    if (!activeCallUser) return;
-    const timer = setInterval(() => {
-      setCallDurationSecs((s) => s + 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [activeCallUser]);
-
-  // Clean up mic on unmount or close
-  useEffect(() => {
-    if (!isOpen && activeCallUser) {
-      endVoiceCall();
-    }
-  }, [isOpen]);
 
   // Handle register business
   const handleRegisterBusiness = () => {
@@ -1674,8 +1485,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
             )}
 
             <span className="text-xs font-black tracking-wider uppercase text-white/90">
-              {currentApp === 'snapchat'
-                ? 'SNAPCHAT'
+              {currentApp === 'naijachat'
+                ? 'NAIJA CHAT'
                 : currentApp === 'government'
                 ? 'DEMOCRACY & ELECTIONS'
                 : currentApp === 'flight'
@@ -1809,16 +1620,16 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                         Social &amp; Family
                       </span>
                       <div className="grid grid-cols-4 gap-y-4 gap-x-2 text-center">
-                        <div onClick={() => setCurrentApp('snapchat')} className="flex flex-col items-center gap-1 cursor-pointer group">
-                          <div className={`${appIconShape} bg-[#fffc00] flex items-center justify-center group-hover:scale-108 transition-transform border border-amber-300 relative shadow-[0_6px_20px_rgba(255,252,0,0.3)]`}>
-                            <span className="text-2xl drop-shadow">👻</span>
-                            {snapUnreadCount > 0 && (
+                        <div onClick={() => setCurrentApp('naijachat')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-emerald-500 via-teal-600 to-amber-500 flex items-center justify-center group-hover:scale-108 transition-transform border border-emerald-300/60 relative shadow-[0_6px_20px_rgba(16,185,129,0.3)]`}>
+                            <MessageSquare className="w-6 h-6 text-white drop-shadow" />
+                            {naijaChatUnreadCount > 0 && (
                               <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white font-mono text-[9px] font-black flex items-center justify-center ring-1 ring-black">
-                                {snapUnreadCount}
+                                {naijaChatUnreadCount}
                               </span>
                             )}
                           </div>
-                          <span className="text-[10px] font-black text-amber-300 group-hover:text-yellow-200 transition-colors">Snapchat</span>
+                          <span className="text-[10px] font-black text-emerald-300 group-hover:text-emerald-200 transition-colors">Naija Chat</span>
                         </div>
 
                         <div onClick={() => setCurrentApp('family')} className="flex flex-col items-center gap-1 cursor-pointer group">
@@ -1826,20 +1637,6 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             <Heart className="w-6 h-6 text-white fill-white/90 drop-shadow" />
                           </div>
                           <span className="text-[10px] font-bold text-rose-200 group-hover:text-rose-100 transition-colors">Family</span>
-                        </div>
-
-                        <div onClick={() => setCurrentApp('messenger')} className="flex flex-col items-center gap-1 cursor-pointer group">
-                          <div className={`${appIconShape} bg-gradient-to-br from-green-500 via-emerald-600 to-teal-800 flex items-center justify-center group-hover:scale-108 transition-transform`}>
-                            <MessageSquare className="w-6 h-6 text-white drop-shadow" />
-                          </div>
-                          <span className="text-[10px] font-bold text-zinc-200 group-hover:text-emerald-300 transition-colors">Messages</span>
-                        </div>
-
-                        <div onClick={() => setCurrentApp('call')} className="flex flex-col items-center gap-1 cursor-pointer group">
-                          <div className={`${appIconShape} bg-gradient-to-br from-emerald-500 via-green-600 to-emerald-900 flex items-center justify-center group-hover:scale-108 transition-transform`}>
-                            <Phone className="w-6 h-6 text-white drop-shadow" />
-                          </div>
-                          <span className="text-[10px] font-bold text-zinc-200 group-hover:text-emerald-300 transition-colors">Phone Call</span>
                         </div>
                       </div>
                     </div>
@@ -2466,7 +2263,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           const validDocs = (userProfile?.ownedDocuments || []).filter((d) => {
                             const isCan =
                               d.country === 'Canada' ||
-                              ['visa', 'study_permit', 'work_permit', 'pr_card', 'citizenship'].includes(d.type);
+                              ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type);
                             const isExp = d.isExpired || (d.expiresAtTimestamp ? Date.now() > d.expiresAtTimestamp : false);
                             return isCan && !isExp;
                           });
@@ -2481,6 +2278,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
 
                             const fareNGN = isPrivate ? 28000000 : totalCanadaFare;
                             const fareCAD = isPrivate ? 29150 : totalCanadaFareCAD;
+                            const nowDateStr = new Date().toLocaleDateString('en-GB');
+                            const existingDocs = Array.isArray(userProfile?.ownedDocuments) ? userProfile.ownedDocuments : [];
 
                             if (isPlayerInCanada) {
                               if (userCadBalance < fareCAD) {
@@ -2488,19 +2287,34 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                 triggerSound?.('alert');
                                 return;
                               }
+                              const ticketDoc: UserDocument = {
+                                id: `doc_tkt_ret_${Date.now()}`,
+                                type: 'travel_ticket',
+                                title: isPrivate
+                                  ? 'Private Charter Pass: YYZ Toronto ➔ LOS Lagos'
+                                  : `Flight Ticket: YYZ Toronto ➔ LOS Lagos (${selectedCanadaAirline.name})`,
+                                country: 'Nigeria',
+                                documentNumber: `ETKT-${Math.floor(10000000 + Math.random() * 89999999)}`,
+                                issueDate: nowDateStr,
+                                expiryDate: 'Used / Completed',
+                                status: 'Valid',
+                                desc: `Simulated In-Game Document · ${selectedCanadaCabin.name} Class · Paid $${fareCAD.toLocaleString()} CAD`,
+                                institution: isPrivate ? 'Private Aviation Charter' : selectedCanadaAirline.name,
+                              };
+                              const nextDocs = [ticketDoc, ...existingDocs];
                               const nextReceipts = [
                                 {
                                   id: `TX_CAN_RET_${Date.now()}`,
                                   title: isPrivate ? `Private Aircraft Flight to Nigeria (Jet A-1 Fuel Fee)` : `${selectedCanadaAirline.name} Return Flight to Nigeria (MMIA Lagos)`,
                                   category: 'flight' as const,
                                   amount: fareCAD,
-                                  date: new Date().toLocaleDateString('en-CA'),
+                                  date: nowDateStr,
                                   type: 'debit' as const,
                                   currency: 'CAD' as const,
                                 },
                                 ...(Array.isArray(userProfile?.receipts) ? userProfile.receipts : []),
                               ];
-                              debitCADProfile(fareCAD, { receipts: nextReceipts });
+                              debitCADProfile(fareCAD, { ownedDocuments: nextDocs, receipts: nextReceipts });
                               onUpdateStats({ happiness: isPrivate ? 65 : selectedCanadaCabin.joyBonus, energy: -5 });
                               onLogAction(
                                 'lifestyle',
@@ -2509,8 +2323,17 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                   : `Booked ${selectedCanadaAirline.name} back to Nigeria (-$${fareCAD.toLocaleString()} CAD).`
                               );
                               const lagosStateData = NIGERIA_36_STATES_ALPHABETICAL[0] as any;
-                              onInterstateTravel?.(lagosStateData, fareCAD);
-                              onShowToast(`✈️ Boarded flight to Lagos, Nigeria! Safe landing (+${isPrivate ? 65 : selectedCanadaCabin.joyBonus} Joy)!`);
+                              if (onFlightTravel) {
+                                onFlightTravel(
+                                  lagosStateData,
+                                  0,
+                                  isPrivate ? 'Private Executive Jet' : selectedCanadaAirline.name,
+                                  isPrivate ? 'Bombardier Global 7500' : 'Boeing 787-9 Dreamliner'
+                                );
+                              } else {
+                                onInterstateTravel?.(lagosStateData, 0);
+                              }
+                              onShowToast(`✈️ Boarded flight to Lagos, Nigeria! Travel Ticket saved in Documents!`);
                               triggerSound?.('success');
                               onClose();
                             } else {
@@ -2519,18 +2342,37 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                 triggerSound?.('alert');
                                 return;
                               }
-                              onUpdateMoney(-fareNGN);
-                              if (userProfile) {
-                                if (!Array.isArray(userProfile.receipts)) userProfile.receipts = [];
-                                userProfile.receipts.unshift({
+                              const ticketDoc: UserDocument = {
+                                id: `doc_tkt_can_${Date.now()}`,
+                                type: 'travel_ticket',
+                                title: isPrivate
+                                  ? `Private Charter Pass: ${currentOriginAirport.iata} ➔ YYZ Toronto`
+                                  : `Flight Ticket: ${currentOriginAirport.iata} ➔ YYZ Toronto (${selectedCanadaAirline.name})`,
+                                country: 'Canada',
+                                documentNumber: `ETKT-${Math.floor(10000000 + Math.random() * 89999999)}`,
+                                issueDate: nowDateStr,
+                                expiryDate: 'Boarded / Verified',
+                                status: 'Valid',
+                                desc: `Simulated In-Game Document · ${selectedCanadaCabin.name} Class · Paid ${formatNaira(fareNGN)}`,
+                                institution: isPrivate ? 'Private Aviation Charter' : selectedCanadaAirline.name,
+                              };
+                              const nextDocs = [ticketDoc, ...existingDocs];
+                              const nextReceipts = [
+                                {
                                   id: `TX_CAN_${Date.now()}`,
                                   title: isPrivate ? `Private Aircraft Flight to Toronto (Jet A-1 Fuel Fee)` : `${selectedCanadaAirline.name} Transatlantic Flight to Toronto Pearson (YYZ)`,
-                                  category: 'flight',
+                                  category: 'flight' as const,
                                   amount: fareNGN,
-                                  date: new Date().toLocaleDateString(),
-                                  type: 'debit',
-                                  currency: 'NGN',
-                                });
+                                  date: nowDateStr,
+                                  type: 'debit' as const,
+                                  currency: 'NGN' as const,
+                                },
+                                ...(Array.isArray(userProfile?.receipts) ? userProfile.receipts : []),
+                              ];
+                              if (userProfile) {
+                                debitNGNProfile(fareNGN, { ownedDocuments: nextDocs, receipts: nextReceipts });
+                              } else {
+                                onUpdateMoney(-fareNGN);
                               }
                               onUpdateStats({ happiness: isPrivate ? 65 : selectedCanadaCabin.joyBonus, energy: -5 });
                               onLogAction(
@@ -2542,14 +2384,14 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                               if (onFlightTravel) {
                                 onFlightTravel(
                                   CANADA_STATE_DATA,
-                                  fareNGN,
+                                  0,
                                   isPrivate ? 'Private Executive Jet' : selectedCanadaAirline.name,
                                   isPrivate ? 'Bombardier Global 7500' : 'Boeing 787-9 Dreamliner'
                                 );
                               } else {
-                                onInterstateTravel?.(CANADA_STATE_DATA, fareNGN);
+                                onInterstateTravel?.(CANADA_STATE_DATA, 0);
                               }
-                              onShowToast(`✈️ Boarded ${isPrivate ? 'your Private Jet' : selectedCanadaAirline.name} to Canada! Safe landing (+${isPrivate ? 65 : selectedCanadaCabin.joyBonus} Joy)!`);
+                              onShowToast(`✈️ Boarded ${isPrivate ? 'your Private Jet' : selectedCanadaAirline.name} to Canada! Boarding Pass saved in Documents.`);
                               triggerSound?.('success');
                               onClose();
                             }
@@ -3187,73 +3029,115 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                               return;
                             }
 
+                            // 1. Resolve verified recipient UID + username BEFORE any deduction
+                            const lookupRes = await lookupBankRecipient(rawInput);
+                            const fsRec = !lookupRes.uid ? await resolveFirestoreRecipientByUsername(rawInput) : null;
+                            const storedUsers = getStoredUsers();
+                            const storedRec =
+                              storedUsers[cleanRecipient] ||
+                              Object.values(storedUsers).find((u) => u.profile?.walletAccountNumber === rawInput);
+
+                            const resolvedUid = lookupRes.uid || fsRec?.uid || storedRec?.profile?.uid || '';
+                            const resolvedUsername =
+                              lookupRes.username || fsRec?.username || storedRec?.profile?.username || cleanRecipient;
+
+                            if (!lookupRes.found && !fsRec && !storedRec) {
+                              onShowToast(`Account "${rawInput}" not found on Naija Life Banking Network!`);
+                              triggerSound?.('alert');
+                              return;
+                            }
+                            if (resolvedUid && userProfile?.uid && resolvedUid === userProfile.uid) {
+                              onShowToast('Cannot transfer funds to your own account.');
+                              triggerSound?.('alert');
+                              return;
+                            }
+
+                            const txId = createRequestId('NLTX');
+
+                            // 2. Execute server ledger transfer
                             const srv = await executeServerTransfer({
                               senderUsername: userProfile?.username || '',
-                              recipientIdentifier: rawInput,
+                              recipientIdentifier: resolvedUsername || rawInput,
                               amount: amt,
                               currency: 'NGN',
                               note: 'Naija Pay Instant Transfer',
+                              txId,
                             });
 
-                            if (srv.error && !srv.error.includes('not initialized')) {
-                              if (srv.error.includes('not found') || srv.error.includes('Insufficient') || srv.error.includes('own account')) {
-                                onShowToast(srv.error);
+                            if (srv.error && (srv.error.includes('not found') || srv.error.includes('Insufficient') || srv.error.includes('own account') || srv.error.includes('positive'))) {
+                              onShowToast(srv.error);
+                              triggerSound?.('alert');
+                              return;
+                            }
+
+                            // 3. Execute atomic Firestore bilateral transfer inbox when UIDs exist
+                            let inboxRes: { success: boolean; nextNgnKobo?: string; receipt?: any; error?: string } = { success: false };
+                            if (userProfile?.uid && resolvedUid) {
+                              inboxRes = await sendTransferViaFirestoreInbox({
+                                txId,
+                                senderUid: userProfile.uid,
+                                senderUsername: userProfile.username || 'citizen',
+                                toUid: resolvedUid,
+                                toUsername: resolvedUsername,
+                                currency: 'NGN',
+                                amountMajor: amt,
+                                amountMinor: debitKobo.toString(),
+                                note: 'Naija Pay Instant Transfer',
+                              });
+                              if (!inboxRes.success && !srv.success) {
+                                onShowToast(inboxRes.error || srv.error || 'Transfer failed — no funds were deducted.');
                                 triggerSound?.('alert');
                                 return;
                               }
+                            } else if (!srv.success) {
+                              onShowToast(srv.error || 'Unable to verify recipient cloud ledger. Transfer cancelled.');
+                              triggerSound?.('alert');
+                              return;
                             }
 
-                            if (!srv.success) {
-                              const storedUsers = getStoredUsers();
-                              let recipientRecord =
-                                storedUsers[cleanRecipient] ||
-                                Object.values(storedUsers).find((u) => u.profile?.walletAccountNumber === rawInput);
-                              if (!recipientRecord) {
-                                try {
-                                  const unameSnap = await getDoc(doc(db, 'usernames', cleanRecipient));
-                                  if (unameSnap.exists()) {
-                                    recipientRecord = { profile: { username: unameSnap.data().username } } as any;
-                                  }
-                                } catch {}
-                              }
-                              if (!recipientRecord) {
-                                onShowToast(srv.error || `Account "${rawInput}" not found on Naija Life Banking Network!`);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                            }
-
-                            const txRef = srv.referenceNo || `TX_${Date.now()}`;
-                            const nowStr = new Date().toLocaleDateString('en-GB');
-                            const nextReceipt = srv.receipt || {
-                              id: txRef,
-                              title: `Transfer to @${cleanRecipient}`,
+                            const nextReceipt = srv.receipt || inboxRes.receipt || {
+                              id: txId,
+                              title: `Transfer to @${resolvedUsername}`,
                               category: 'transfer' as const,
                               amount: amt,
-                              date: nowStr,
+                              date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
                               type: 'debit' as const,
                               currency: 'NGN' as const,
-                              recipientOrSender: rawInput,
-                              referenceNo: txRef,
+                              recipientOrSender: `@${resolvedUsername}`,
+                              referenceNo: txId,
                             };
 
                             if (userProfile) {
-                              const nextNgnKobo = srv.senderProfile?.ngnKobo || subtractMinorUnits(curKobo, debitKobo);
+                              const nextNgnKobo =
+                                inboxRes.nextNgnKobo || srv.senderProfile?.ngnKobo || subtractMinorUnits(curKobo, debitKobo);
                               const nextNGN = minorToMajorNumber(nextNgnKobo);
-                              const nextReceipts = Array.isArray(srv.senderProfile?.receipts)
+                              const existingReceipts = Array.isArray(userProfile.receipts) ? userProfile.receipts : [];
+                              const mergedReceipts = Array.isArray(srv.senderProfile?.receipts)
                                 ? srv.senderProfile.receipts
-                                : [nextReceipt, ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : [])];
+                                : [nextReceipt, ...existingReceipts.filter((r) => r.referenceNo !== txId && r.id !== txId)].slice(0, 500);
                               persistProfileUpdate({
                                 ...userProfile,
                                 ngnKobo: nextNgnKobo,
                                 cashNaira: 0,
                                 bankNaira: nextNGN,
-                                receipts: nextReceipts,
+                                receipts: mergedReceipts,
                               });
                             }
 
-                            onShowToast(srv.message || `💸 Transferred (-₦${amt.toLocaleString()}) to ${rawInput}!`);
-                            onLogAction('finance', `Bank Transfer to ${rawInput}: -₦${amt.toLocaleString()} (Ref: ${txRef})`);
+                            try {
+                              const bc = new BroadcastChannel('naija_life_bank_transfer');
+                              bc.postMessage({
+                                txId,
+                                sender: userProfile?.username || 'citizen',
+                                recipient: resolvedUsername,
+                                amount: amt,
+                                currency: 'NGN',
+                              });
+                              bc.close();
+                            } catch {}
+
+                            onShowToast(srv.message || `💸 Transferred (-₦${amt.toLocaleString()}) to @${resolvedUsername}!`);
+                            onLogAction('finance', `Bank Transfer to @${resolvedUsername}: -₦${amt.toLocaleString()} (Ref: ${txId})`);
                             triggerSound?.('coin');
                             setTransferUser('');
                           }}
@@ -3616,56 +3500,88 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                               return;
                             }
 
+                            const lookupRes = await lookupBankRecipient(rawInput);
+                            const fsRec = !lookupRes.uid ? await resolveFirestoreRecipientByUsername(rawInput) : null;
+                            const storedUsers = getStoredUsers();
+                            const storedRec =
+                              storedUsers[cleanRecipient] ||
+                              Object.values(storedUsers).find((u) => u.profile?.walletAccountNumber === rawInput);
+
+                            const resolvedUid = lookupRes.uid || fsRec?.uid || storedRec?.profile?.uid || '';
+                            const resolvedUsername =
+                              lookupRes.username || fsRec?.username || storedRec?.profile?.username || cleanRecipient;
+
+                            if (!lookupRes.found && !fsRec && !storedRec) {
+                              onShowToast(`Account "${rawInput}" not found on Naija Life Banking Network!`);
+                              triggerSound?.('alert');
+                              return;
+                            }
+                            if (resolvedUid && userProfile?.uid && resolvedUid === userProfile.uid) {
+                              onShowToast('Cannot transfer funds to your own account.');
+                              triggerSound?.('alert');
+                              return;
+                            }
+
+                            const txId = createRequestId('NLCAD');
+
                             const srv = await executeServerTransfer({
                               senderUsername: userProfile?.username || '',
-                              recipientIdentifier: rawInput,
+                              recipientIdentifier: resolvedUsername || rawInput,
                               amount: amt,
                               currency: 'CAD',
                               note: 'Interac e-Transfer CAD',
+                              txId,
                             });
 
-                            if (srv.error && (srv.error.includes('not found') || srv.error.includes('Insufficient') || srv.error.includes('own account'))) {
+                            if (srv.error && (srv.error.includes('not found') || srv.error.includes('Insufficient') || srv.error.includes('own account') || srv.error.includes('positive'))) {
                               onShowToast(srv.error);
                               triggerSound?.('alert');
                               return;
                             }
 
-                            if (!srv.success) {
-                              const storedUsers = getStoredUsers();
-                              let recipientRecord =
-                                storedUsers[cleanRecipient] ||
-                                Object.values(storedUsers).find((u) => u.profile?.walletAccountNumber === rawInput);
-                              if (!recipientRecord) {
-                                try {
-                                  const unameSnap = await getDoc(doc(db, 'usernames', cleanRecipient));
-                                  if (unameSnap.exists()) {
-                                    recipientRecord = { profile: { username: unameSnap.data().username } } as any;
-                                  }
-                                } catch {}
-                              }
-                              if (!recipientRecord) {
-                                onShowToast(srv.error || `Account "${rawInput}" not found on Naija Life Banking Network!`);
+                            let inboxRes: { success: boolean; nextCadCents?: string; receipt?: any; error?: string } = { success: false };
+                            if (userProfile?.uid && resolvedUid) {
+                              inboxRes = await sendTransferViaFirestoreInbox({
+                                txId,
+                                senderUid: userProfile.uid,
+                                senderUsername: userProfile.username || 'citizen',
+                                toUid: resolvedUid,
+                                toUsername: resolvedUsername,
+                                currency: 'CAD',
+                                amountMajor: amt,
+                                amountMinor: debitCents.toString(),
+                                note: 'Interac e-Transfer CAD',
+                              });
+                              if (!inboxRes.success && !srv.success) {
+                                onShowToast(inboxRes.error || srv.error || 'CAD transfer failed — no funds were deducted.');
                                 triggerSound?.('alert');
                                 return;
                               }
+                            } else if (!srv.success) {
+                              onShowToast(srv.error || 'Unable to verify recipient cloud ledger. Transfer cancelled.');
+                              triggerSound?.('alert');
+                              return;
                             }
 
                             if (userProfile) {
-                              const nextCadCents = srv.senderProfile?.cadCents || subtractMinorUnits(curCents, debitCents);
+                              const nextCadCents =
+                                inboxRes.nextCadCents || srv.senderProfile?.cadCents || subtractMinorUnits(curCents, debitCents);
                               const nextCAD = minorToMajorNumber(nextCadCents);
-                              const nextReceipt = srv.receipt || {
-                                id: `TX_CAD_${Date.now()}`,
-                                title: `Interac Transfer to @${cleanRecipient}`,
+                              const nextReceipt = srv.receipt || inboxRes.receipt || {
+                                id: txId,
+                                title: `Interac Transfer to @${resolvedUsername}`,
                                 category: 'transfer' as const,
                                 amount: amt,
                                 date: new Date().toLocaleDateString('en-CA'),
                                 type: 'debit' as const,
                                 currency: 'CAD' as const,
-                                recipientOrSender: rawInput,
+                                recipientOrSender: `@${resolvedUsername}`,
+                                referenceNo: txId,
                               };
+                              const existingReceipts = Array.isArray(userProfile.receipts) ? userProfile.receipts : [];
                               const nextReceipts = Array.isArray(srv.senderProfile?.receipts)
                                 ? srv.senderProfile.receipts
-                                : [nextReceipt, ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : [])];
+                                : [nextReceipt, ...existingReceipts.filter((r) => r.referenceNo !== txId && r.id !== txId)].slice(0, 500);
                               persistProfileUpdate({
                                 ...userProfile,
                                 cadCents: nextCadCents,
@@ -3674,8 +3590,20 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                               });
                             }
 
-                            onShowToast(srv.message || `💸 Transferred (-$${amt.toLocaleString()} CAD) to ${rawInput}!`);
-                            onLogAction('finance', `Interac CAD Transfer to ${rawInput}: -$${amt.toLocaleString()} CAD`);
+                            try {
+                              const bc = new BroadcastChannel('naija_life_bank_transfer');
+                              bc.postMessage({
+                                txId,
+                                sender: userProfile?.username || 'citizen',
+                                recipient: resolvedUsername,
+                                amount: amt,
+                                currency: 'CAD',
+                              });
+                              bc.close();
+                            } catch {}
+
+                            onShowToast(srv.message || `💸 Transferred (-$${amt.toLocaleString()} CAD) to @${resolvedUsername}!`);
+                            onLogAction('finance', `Interac CAD Transfer to @${resolvedUsername}: -$${amt.toLocaleString()} CAD (Ref: ${txId})`);
                             triggerSound?.('coin');
                             setCadTransferUser('');
                           }}
@@ -5890,19 +5818,25 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
             })()}
 
             {/* =============================================================
-                8B. DOCUMENTS APP (OFFICIAL PASSES, VISAS, PR CARDS & CERTIFICATES)
+                8B. DOCUMENTS APP (SIMULATED IN-GAME TRAVEL WALLET & VAULT)
                 ============================================================= */}
             {currentApp === 'documents' && (
-              <div className="space-y-4">
+              <div className="space-y-3.5">
                 <div className="bg-gradient-to-r from-emerald-950/90 to-teal-950/90 border border-emerald-500/40 rounded-2xl p-3.5 flex items-center justify-between shadow-lg">
                   <div>
-                    <h3 className="text-xs font-black text-emerald-300 uppercase">OFFICIAL CITIZEN DOCUMENTS VAULT</h3>
-                    <p className="text-[10px] text-zinc-400">Verified Visas, PR Cards, Passports & Clearances</p>
+                    <h3 className="text-xs font-black text-emerald-300 uppercase">Travel &amp; Citizen Documents Wallet</h3>
+                    <p className="text-[10px] text-zinc-400">Passports, Visas, Permits, Boarding Passes &amp; Records</p>
                   </div>
-                  <FileText className="w-6 h-6 text-emerald-400" />
+                  <FileText className="w-6 h-6 text-emerald-400 shrink-0" />
                 </div>
 
-                {/* Filter Pills */}
+                {/* Clear Simulated Document Notice */}
+                <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-200 flex items-center justify-between">
+                  <span className="font-bold">Simulated In-Game Document Wallet</span>
+                  <span className="font-mono text-[9px] text-amber-300">Roleplay Use Only</span>
+                </div>
+
+                {/* Region Pills */}
                 <div className="flex gap-1.5 bg-zinc-950 p-1 rounded-xl border border-zinc-800 text-[10px] font-bold">
                   {(['all', 'canada', 'nigeria'] as const).map((tab) => (
                     <button
@@ -5913,7 +5847,34 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                         documentsFilter === tab ? 'bg-emerald-500 text-black font-black' : 'text-zinc-400 hover:text-white'
                       }`}
                     >
-                      {tab === 'all' ? 'All Docs' : tab === 'canada' ? '🍁 Canada' : '🇳🇬 Nigeria & General'}
+                      {tab === 'all' ? 'All Regions' : tab === 'canada' ? 'Canada' : 'Nigeria & General'}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Document Category Tabs */}
+                <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                  {[
+                    { id: 'all' as const, label: 'All' },
+                    { id: 'passport' as const, label: 'International Passports' },
+                    { id: 'visa' as const, label: 'Visas' },
+                    { id: 'residence_permit' as const, label: 'Residence Permits' },
+                    { id: 'work_permit' as const, label: 'Work Permits' },
+                    { id: 'study_permit' as const, label: 'Study Permits' },
+                    { id: 'travel_ticket' as const, label: 'Travel Tickets' },
+                    { id: 'other' as const, label: 'Other Travel Docs' },
+                  ].map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setDocumentsCategory(cat.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap border cursor-pointer ${
+                        documentsCategory === cat.id
+                          ? 'bg-teal-500 text-black border-teal-400 font-black'
+                          : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-white'
+                      }`}
+                    >
+                      {cat.label}
                     </button>
                   ))}
                 </div>
@@ -5921,21 +5882,38 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 {(() => {
                   const allDocs = userProfile?.ownedDocuments || [];
                   const filtered = allDocs.filter((d) => {
-                    if (documentsFilter === 'canada') return d.country === 'Canada';
-                    if (documentsFilter === 'nigeria') return d.country === 'Nigeria' || d.country === 'General';
-                    return true;
+                    if (documentsFilter === 'canada' && d.country !== 'Canada') return false;
+                    if (documentsFilter === 'nigeria' && d.country !== 'Nigeria' && d.country !== 'General') return false;
+
+                    if (documentsCategory === 'all') return true;
+                    if (documentsCategory === 'passport') return d.type === 'passport';
+                    if (documentsCategory === 'visa') return d.type === 'visa';
+                    if (documentsCategory === 'residence_permit') {
+                      return d.type === 'residence_permit' || d.type === 'pr_card' || d.type === 'citizenship';
+                    }
+                    if (documentsCategory === 'work_permit') return d.type === 'work_permit';
+                    if (documentsCategory === 'study_permit') return d.type === 'study_permit';
+                    if (documentsCategory === 'travel_ticket') return d.type === 'travel_ticket';
+                    return (
+                      d.type === 'police_clearance' ||
+                      d.type === 'medical_exam' ||
+                      d.type === 'yellow_card' ||
+                      d.type === 'nin_slip' ||
+                      d.type === 'bank_statement' ||
+                      d.type === 'other_travel_doc'
+                    );
                   });
 
                   if (filtered.length === 0) {
                     return (
                       <div className="bg-zinc-950/80 border border-zinc-800 rounded-3xl p-6 text-center space-y-3">
-                        <div className="w-16 h-16 rounded-full bg-zinc-900 border border-zinc-700 flex items-center justify-center mx-auto text-2xl">
-                          📂
+                        <div className="w-14 h-14 rounded-2xl bg-zinc-900 border border-zinc-700 flex items-center justify-center mx-auto">
+                          <FileText className="w-7 h-7 text-emerald-400" />
                         </div>
                         <div>
-                          <h4 className="text-sm font-black text-white">No Official Documents Issued Yet</h4>
+                          <h4 className="text-sm font-black text-white">No Documents in This Category Yet</h4>
                           <p className="text-xs text-zinc-400 mt-1">
-                            Visit the Immigration App to process your International Passport, Canadian Visas, Study Permits, and PR Cards!
+                            Complete the Canada Immigration workflow or book an international flight to receive your simulated passport, permit, and boarding ticket.
                           </p>
                         </div>
                         <button
@@ -5952,88 +5930,77 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   return (
                     <div className="space-y-3">
                       <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400 font-bold uppercase">
-                        <span>Issued Documents ({filtered.length})</span>
-                        <span className="text-emerald-400">Gov-Verified Vault</span>
+                        <span>Stored Documents ({filtered.length})</span>
+                        <span className="text-emerald-400">Encrypted In-Game Wallet</span>
                       </div>
-                      {filtered.map((doc) => (
-                        <div
-                          key={doc.id}
-                          className={`rounded-2xl p-3.5 border shadow-xl space-y-2.5 relative overflow-hidden ${
-                            doc.country === 'Canada'
-                              ? 'bg-gradient-to-br from-red-950/50 via-zinc-950 to-neutral-900 border-red-500/40'
-                              : 'bg-gradient-to-br from-emerald-950/50 via-zinc-950 to-neutral-900 border-emerald-500/40'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xl shrink-0">{doc.country === 'Canada' ? '🇨🇦' : '🇳🇬'}</span>
+                      {filtered.map((doc) => {
+                        const isExp = doc.isExpired || (doc.expiresAtTimestamp ? Date.now() > doc.expiresAtTimestamp : false);
+                        const daysLeft = doc.expiresAtTimestamp ? Math.max(0, Math.ceil((doc.expiresAtTimestamp - Date.now()) / 86400000)) : null;
+
+                        return (
+                          <div
+                            key={doc.id}
+                            className={`rounded-2xl p-3.5 border shadow-xl space-y-2.5 relative overflow-hidden ${
+                              doc.country === 'Canada'
+                                ? 'bg-gradient-to-br from-red-950/50 via-zinc-950 to-neutral-900 border-red-500/40'
+                                : 'bg-gradient-to-br from-emerald-950/50 via-zinc-950 to-neutral-900 border-emerald-500/40'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
                               <div>
-                                <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase tracking-wider block">
-                                  {doc.institution || (doc.country === 'Canada' ? 'IRCC · Government of Canada' : 'Nigeria Immigration Service (NIS)')}
+                                <div className="flex items-center gap-1.5">
+                                  <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[8px] font-mono uppercase text-zinc-300">
+                                    {doc.country}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[8px] font-mono text-amber-300">
+                                    Simulated In-Game Document
+                                  </span>
+                                </div>
+                                <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase tracking-wider block mt-1">
+                                  {doc.institution || (doc.country === 'Canada' ? 'IRCC · Simulated Portal' : 'NIS · Simulated Portal')}
                                 </span>
                                 <h4 className="text-xs font-black text-white">{doc.title}</h4>
                               </div>
+                              <span className={`px-2 py-0.5 rounded-lg text-[9px] font-mono font-black uppercase shrink-0 ${
+                                isExp
+                                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50'
+                                  : doc.status === 'Permanent'
+                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                  : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              }`}>
+                                {isExp ? 'EXPIRED' : doc.status === 'Permanent' ? 'PERMANENT' : daysLeft !== null ? `VALID (${daysLeft}D)` : doc.status}
+                              </span>
                             </div>
-                            {(() => {
-                              const isExp = doc.isExpired || (doc.expiresAtTimestamp ? Date.now() > doc.expiresAtTimestamp : false);
-                              const daysLeft = doc.expiresAtTimestamp ? Math.max(0, Math.ceil((doc.expiresAtTimestamp - Date.now()) / 86400000)) : null;
 
-                              return (
-                                <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-black uppercase ${
-                                  isExp
-                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50'
+                            <div className="grid grid-cols-2 gap-2 text-[9px] font-mono bg-black/40 p-2 rounded-xl border border-white/5">
+                              <div>
+                                <span className="text-zinc-500 uppercase block">Document ID</span>
+                                <span className="text-amber-300 font-bold">{doc.documentNumber}</span>
+                              </div>
+                              <div>
+                                <span className="text-zinc-500 uppercase block">Holder</span>
+                                <span className="text-zinc-200 font-bold">{userProfile?.firstName} {userProfile?.lastName}</span>
+                              </div>
+                              <div>
+                                <span className="text-zinc-500 uppercase block">Issued</span>
+                                <span className="text-zinc-300">{doc.issueDate}</span>
+                              </div>
+                              <div>
+                                <span className="text-zinc-500 uppercase block">Validity / Purpose</span>
+                                <span className={`font-bold ${isExp ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                  {isExp
+                                    ? 'Expired'
                                     : doc.status === 'Permanent'
-                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                    : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                }`}>
-                                  {isExp ? '⛔ EXPIRED' : doc.status === 'Permanent' ? 'PERMANENT' : `VALID (${daysLeft}D LEFT)`}
+                                    ? 'Permanent Status'
+                                    : doc.visaType || (daysLeft !== null ? `${daysLeft} Days Left` : 'Active')}
                                 </span>
-                              );
-                            })()}
-                          </div>
+                              </div>
+                            </div>
 
-                          <div className="grid grid-cols-2 gap-2 text-[9px] font-mono bg-black/40 p-2 rounded-xl border border-white/5">
-                            <div>
-                              <span className="text-zinc-500 uppercase block">Document Number:</span>
-                              <span className="text-amber-300 font-bold">{doc.documentNumber}</span>
-                            </div>
-                            <div>
-                              <span className="text-zinc-500 uppercase block">Holder Citizen:</span>
-                              <span className="text-zinc-200 font-bold">{userProfile?.firstName} {userProfile?.lastName}</span>
-                            </div>
-                            <div>
-                              <span className="text-zinc-500 uppercase block">Issue Date:</span>
-                              <span className="text-zinc-300">{doc.issueDate}</span>
-                            </div>
-                            <div>
-                              <span className="text-zinc-500 uppercase block">Status / Expiry:</span>
-                              {(() => {
-                                const isExp = doc.isExpired || (doc.expiresAtTimestamp ? Date.now() > doc.expiresAtTimestamp : false);
-                                const daysLeft = doc.expiresAtTimestamp ? Math.max(0, Math.ceil((doc.expiresAtTimestamp - Date.now()) / 86400000)) : null;
-                                return (
-                                  <span className={`font-bold ${isExp ? 'text-rose-400 animate-pulse' : 'text-emerald-400'}`}>
-                                    {isExp
-                                      ? '⛔ Expired (Boarding Denied)'
-                                      : doc.status === 'Permanent'
-                                      ? 'Permanent (Lifetime)'
-                                      : `Valid (${daysLeft} Days Remaining)`}
-                                  </span>
-                                );
-                              })()}
-                            </div>
+                            <p className="text-[10px] text-zinc-400 leading-relaxed">{doc.desc}</p>
                           </div>
-
-                          <p className="text-[10px] text-zinc-400 leading-relaxed">{doc.desc}</p>
-
-                          <div className="flex items-center justify-between text-[8px] font-mono text-zinc-500 pt-1 border-t border-white/5">
-                            <span className="flex items-center gap-1">
-                              <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                              Biometric Chip Encrypted
-                            </span>
-                            <span>Valid for Port of Entry Boarding</span>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })()}
@@ -6041,255 +6008,801 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
             )}
 
             {/* =============================================================
-                9. IMMIGRATION APP (CANADA-ONLY + INSTANT 0-WAIT FORM)
+                9. IMMIGRATION APP — 10-STEP CANADA-ONLY WORKFLOW
                 ============================================================= */}
-            {currentApp === 'immigration' && (
-              <div className="space-y-4">
-                <div className="bg-gradient-to-r from-red-950/90 via-rose-950/80 to-zinc-950 border border-red-500/40 rounded-2xl p-3.5 shadow-lg">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Plane className="w-6 h-6 text-red-400" />
-                      <div>
-                        <h3 className="text-xs font-black text-red-200 uppercase">NIS &amp; IRCC CANADA RELOCATION</h3>
-                        <p className="text-[10px] text-zinc-400">Official Nigeria-to-Canada Instant Visa &amp; Passport Portal</p>
-                      </div>
-                    </div>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400 text-emerald-300 text-[9px] font-mono font-black uppercase">
-                      0-Wait Instant
-                    </span>
-                  </div>
-                </div>
+            {currentApp === 'immigration' && (() => {
+              const ownedDocs = Array.isArray(userProfile?.ownedDocuments) ? userProfile.ownedDocuments : [];
 
-                {/* DIRECT INTERACTIVE CANADA VISA + NIGERIAN PASSPORT FORM */}
-                <div className="p-4 rounded-2xl bg-zinc-950/95 border border-red-500/40 space-y-3 shadow-xl">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="text-[9px] font-mono text-red-400 uppercase font-bold block">Direct Official Application</span>
-                      <h4 className="text-xs font-black text-white">🇨🇦 Canada Visa &amp; Nigerian Passport Package</h4>
-                    </div>
-                    <span className="px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 font-mono font-black text-[11px]">
-                      ₦{ECONOMY_CONFIG.canadaVisaFeeNGN.toLocaleString()}
-                    </span>
-                  </div>
+              const PREREQ_DOCS: Array<{
+                id: string;
+                type: UserDocument['type'];
+                title: string;
+                country: UserDocument['country'];
+                feeNGN: number;
+                badge: string;
+                icon: string;
+                desc: string;
+                status: 'Valid' | 'Permanent';
+                institution: string;
+              }> = [
+                {
+                  id: 'gen_passport',
+                  type: 'passport',
+                  title: 'Standard 64-Page Smart ECOWAS International Passport',
+                  country: 'Nigeria',
+                  feeNGN: 50000,
+                  badge: '10-Year Validity',
+                  icon: '🛂',
+                  desc: 'Simulated In-Game Document · Official biometric international passport issued by NIS.',
+                  status: 'Valid',
+                  institution: 'Nigeria Immigration Service (NIS)',
+                },
+                {
+                  id: 'gen_nin',
+                  type: 'nin_slip',
+                  title: 'National Identification Number (NIN) Digital Slip',
+                  country: 'Nigeria',
+                  feeNGN: 5000,
+                  badge: 'Federal NIMC Identity',
+                  icon: '🪪',
+                  desc: 'Simulated In-Game Document · Verified biometric digital NIN card issued by NIMC.',
+                  status: 'Permanent',
+                  institution: 'National Identity Management Commission (NIMC)',
+                },
+                {
+                  id: 'gen_police',
+                  type: 'police_clearance',
+                  title: 'Nigeria Police Force Character Clearance Certificate',
+                  country: 'General',
+                  feeNGN: 25000,
+                  badge: 'Criminal Record Check',
+                  icon: '🛡️',
+                  desc: 'Simulated In-Game Document · Official CID police clearance proving clean criminal background.',
+                  status: 'Valid',
+                  institution: 'Nigeria Police Force CID',
+                },
+                {
+                  id: 'gen_yellow_card',
+                  type: 'yellow_card',
+                  title: 'Yellow Fever & Polio International Vaccination Card',
+                  country: 'General',
+                  feeNGN: 15000,
+                  badge: 'Port Health Approved',
+                  icon: '💉',
+                  desc: 'Simulated In-Game Document · Mandatory Port Health vaccination booklet for air boarding.',
+                  status: 'Valid',
+                  institution: 'Federal Ministry of Health',
+                },
+                {
+                  id: 'gen_medical',
+                  type: 'medical_exam',
+                  title: 'Upfront Certified Immigration Medical Examination',
+                  country: 'General',
+                  feeNGN: 85000,
+                  badge: 'IOM Panel Physician',
+                  icon: '🩺',
+                  desc: 'Simulated In-Game Document · Panel physician medical exam & chest X-ray for IRCC Canada.',
+                  status: 'Valid',
+                  institution: 'IOM Migration Health Assessment Centre',
+                },
+              ];
 
-                  <p className="text-[10px] text-zinc-400 leading-relaxed">
-                    Complete your official citizenship declaration below. Valid applications are processed immediately with zero wait timer and issue your Nigerian International Passport + Canada Visa directly to your Documents wallet.
-                  </p>
+              const PURPOSE_PATHWAYS: Record<
+                'Tourism' | 'Study' | 'Work' | 'Permanent Relocation',
+                {
+                  purpose: 'Tourism' | 'Study' | 'Work' | 'Permanent Relocation';
+                  label: string;
+                  permitType: UserDocument['type'];
+                  permitTitle: string;
+                  feeNGN: number;
+                  stayLabel: string;
+                  badge: string;
+                  icon: string;
+                  summary: string;
+                  requiredPrereqs: UserDocument['type'][];
+                  checklistNotes: string[];
+                }
+              > = {
+                Tourism: {
+                  purpose: 'Tourism',
+                  label: 'Tourism & Short Visit',
+                  permitType: 'visa',
+                  permitTitle: 'Canada Visitor Visa (IRCC TRV V-1)',
+                  feeNGN: 250000,
+                  stayLabel: 'Up to 6 Months per Entry (10-Yr Multiple)',
+                  badge: 'Visitor Visa (TRV)',
+                  icon: '🍁',
+                  summary: 'Short-term holiday, family visit, or sightseeing travel across all Canadian provinces.',
+                  requiredPrereqs: ['passport', 'yellow_card'],
+                  checklistNotes: ['Valid Nigerian e-Passport', 'Port Health Yellow Card', 'Sufficient travel balance'],
+                },
+                Study: {
+                  purpose: 'Study',
+                  label: 'Education / Study',
+                  permitType: 'study_permit',
+                  permitTitle: 'Canada Study Permit & DLI Authorization',
+                  feeNGN: 650000,
+                  stayLabel: 'Course Duration + 20hr/Wk Work',
+                  badge: 'Study Permit',
+                  icon: '🎓',
+                  summary: 'Full-time academic study at U of T, McGill, UBC & Designated Learning Institutions.',
+                  requiredPrereqs: ['passport', 'medical_exam', 'nin_slip'],
+                  checklistNotes: ['Valid Nigerian e-Passport', 'IOM Panel Medical Exam', 'NIMC NIN Digital Slip', 'DLI / Tuition sponsor declaration'],
+                },
+                Work: {
+                  purpose: 'Work',
+                  label: 'Employment / Work',
+                  permitType: 'work_permit',
+                  permitTitle: 'Canada Employer-Specific / PNP Work Permit',
+                  feeNGN: 950000,
+                  stayLabel: '2 – 5 Years Work Authorization',
+                  badge: 'Work Permit',
+                  icon: '💼',
+                  summary: 'Full-time Canadian employment clearance across Ontario, Alberta, BC, or Quebec.',
+                  requiredPrereqs: ['passport', 'police_clearance', 'medical_exam'],
+                  checklistNotes: ['Valid Nigerian e-Passport', 'NPF Police Character Clearance', 'IOM Panel Medical Exam', 'Employer / Job classification'],
+                },
+                'Permanent Relocation': {
+                  purpose: 'Permanent Relocation',
+                  label: 'Permanent Relocation',
+                  permitType: 'residence_permit',
+                  permitTitle: 'Canada Permanent Residence & Landing Permit',
+                  feeNGN: ECONOMY_CONFIG.canadaVisaFeeNGN,
+                  stayLabel: 'Permanent Resident Status',
+                  badge: 'Express Entry / PR',
+                  icon: '🏡',
+                  summary: 'Full permanent residency settlement pathway with unrestricted work & healthcare access.',
+                  requiredPrereqs: ['passport', 'police_clearance', 'medical_exam', 'nin_slip', 'yellow_card'],
+                  checklistNotes: ['Valid Nigerian e-Passport', 'Police Character Clearance', 'IOM Medical Exam', 'NIMC NIN Slip', 'Yellow Fever Card'],
+                },
+              };
 
-                  <div className="grid grid-cols-1 gap-2.5 text-xs">
-                    <div className="grid grid-cols-3 gap-2">
-                      <div className="col-span-2 space-y-1">
-                        <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Full Legal Name</label>
-                        <input
-                          type="text"
-                          value={canadaFormName}
-                          onChange={(e) => setCanadaFormName(e.target.value)}
-                          placeholder="First & Last Name"
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Age</label>
-                        <input
-                          type="number"
-                          min={16}
-                          max={110}
-                          value={canadaFormAge}
-                          onChange={(e) => setCanadaFormAge(e.target.value)}
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono"
-                        />
-                      </div>
-                    </div>
+              const activePathway = PURPOSE_PATHWAYS[canadaFormPurpose];
+              const prereqChecks = activePathway.requiredPrereqs.map((reqType) => {
+                const spec = PREREQ_DOCS.find((p) => p.type === reqType)!;
+                const found = ownedDocs.find((d) => d.type === reqType && !d.isExpired);
+                return { reqType, spec, found };
+              });
+              const missingPrereqs = prereqChecks.filter((c) => !c.found);
+              const allPrereqsVerified = missingPrereqs.length === 0;
+              const isClearedForCanada = ownedDocs.some(
+                (d) =>
+                  (d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)) &&
+                  !d.isExpired
+              );
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Nigerian State of Residence</label>
-                        <select
-                          value={canadaFormState}
-                          onChange={(e) => setCanadaFormState(e.target.value)}
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                        >
-                          {NIGERIA_36_STATES_ALPHABETICAL.map((st) => (
-                            <option key={st.id} value={st.name}>
-                              {st.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Purpose of Travel</label>
-                        <select
-                          value={canadaFormPurpose}
-                          onChange={(e) => setCanadaFormPurpose(e.target.value as any)}
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                        >
-                          <option value="Work">Work</option>
-                          <option value="Study">Study</option>
-                          <option value="Tourism">Tourism</option>
-                          <option value="Permanent Relocation">Permanent Relocation</option>
-                        </select>
-                      </div>
-                    </div>
+              const obtainPrereqDoc = (item: typeof PREREQ_DOCS[number]) => {
+                const avail = getEffectiveNGN();
+                const isOwner = checkIsOwner(userProfile);
+                if (!isOwner && avail < item.feeNGN) {
+                  onShowToast(`Insufficient funds! ${item.title} fee is ₦${item.feeNGN.toLocaleString()}.`);
+                  triggerSound?.('alert');
+                  return;
+                }
+                const docNum = `SIM-${item.type.toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`;
+                const newDoc: UserDocument = {
+                  id: `${item.id}_${Date.now()}`,
+                  type: item.type,
+                  title: item.title,
+                  country: item.country,
+                  documentNumber: docNum,
+                  issueDate: new Date().toLocaleDateString('en-GB'),
+                  expiryDate: item.status === 'Permanent' ? 'No Expiry' : 'Valid 10 Years',
+                  status: item.status,
+                  desc: item.desc,
+                  costNGN: item.feeNGN,
+                  institution: item.institution,
+                };
+                if (userProfile) {
+                  const nextDocs = [newDoc, ...ownedDocs];
+                  const nextReceipts = [
+                    {
+                      id: `TX_DOC_${Date.now()}`,
+                      title: `Immigration Clearance: ${item.title}`,
+                      category: 'immigration' as const,
+                      amount: item.feeNGN,
+                      date: new Date().toLocaleDateString('en-GB'),
+                      type: 'debit' as const,
+                      currency: 'NGN' as const,
+                    },
+                    ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : []),
+                  ];
+                  const ok = isOwner
+                    ? (persistProfileUpdate({ ...userProfile, ownedDocuments: nextDocs, receipts: nextReceipts }), true)
+                    : debitNGNProfile(item.feeNGN, { ownedDocuments: nextDocs, receipts: nextReceipts });
+                  if (!ok) {
+                    onShowToast(`Insufficient funds! Need ₦${item.feeNGN.toLocaleString()}.`);
+                    triggerSound?.('alert');
+                    return;
+                  }
+                } else {
+                  onUpdateMoney(-item.feeNGN);
+                }
+                onShowToast(`✅ Issued ${item.title} & saved to Documents!`);
+                triggerSound?.('success');
+              };
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Intended Stay Duration</label>
-                        <input
-                          type="text"
-                          value={canadaFormDuration}
-                          onChange={(e) => setCanadaFormDuration(e.target.value)}
-                          placeholder="e.g. 5 Years / Permanent"
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Employment / Business Status</label>
-                        <input
-                          type="text"
-                          value={canadaFormEmployment}
-                          onChange={(e) => setCanadaFormEmployment(e.target.value)}
-                          placeholder="Occupation or Business"
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                        />
-                      </div>
-                    </div>
+              const handleSubmitCanadaApplication = async () => {
+                if (!allPrereqsVerified) {
+                  onShowToast(`Please obtain all missing prerequisites first (${missingPrereqs.length} remaining).`);
+                  setImmWizardStep(5);
+                  triggerSound?.('alert');
+                  return;
+                }
+                const numAge = Number(canadaFormAge);
+                if (canadaFormName.trim().length < 3 || !Number.isFinite(numAge) || numAge < 16 || !canadaFormDuration.trim() || !canadaFormEmployment.trim() || !canadaFormFinancials.trim()) {
+                  onShowToast('Complete all applicant form details in Step 4 before submitting.');
+                  setImmWizardStep(4);
+                  triggerSound?.('alert');
+                  return;
+                }
+                const fee = activePathway.feeNGN;
+                const avail = getEffectiveNGN();
+                const isOwner = checkIsOwner(userProfile);
+                if (!isOwner && avail < fee) {
+                  onShowToast(`Insufficient funds! Fee for ${activePathway.label} is ₦${fee.toLocaleString()}.`);
+                  triggerSound?.('alert');
+                  return;
+                }
 
-                    <div className="space-y-1">
-                      <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Financial Declaration / Settlement Funds</label>
-                      <input
-                        type="text"
-                        value={canadaFormFinancials}
-                        onChange={(e) => setCanadaFormFinancials(e.target.value)}
-                        placeholder="Bank statement / proof of funds"
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                      />
-                    </div>
-                  </div>
+                setIsSubmittingCanadaVisa(true);
+                const res = await applyCanadaVisaServer({
+                  fullName: canadaFormName.trim(),
+                  age: numAge,
+                  currentNigerianState: canadaFormState,
+                  travelPurpose: canadaFormPurpose,
+                  intendedDuration: canadaFormDuration.trim(),
+                  employmentStatus: canadaFormEmployment.trim(),
+                  financialInfo: canadaFormFinancials.trim(),
+                  targetProvince: visaAnswerDest,
+                });
 
-                  <button
-                    type="button"
-                    disabled={isSubmittingCanadaVisa}
-                    onClick={async () => {
-                      const fee = ECONOMY_CONFIG.canadaVisaFeeNGN;
-                      const isOwner = checkIsOwner(userProfile);
-                      if (!isOwner && moneyNGN < fee) {
-                        onShowToast(`Insufficient funds! Official Canada Visa & Passport package fee is ₦${fee.toLocaleString()}.`);
-                        triggerSound?.('alert');
-                        return;
-                      }
-                      const numAge = Number(canadaFormAge);
-                      if (canadaFormName.trim().length < 3 || !Number.isFinite(numAge) || numAge < 16 || !canadaFormDuration.trim() || !canadaFormEmployment.trim() || !canadaFormFinancials.trim()) {
-                        onShowToast('Please complete every required application field (Full Name, Age 16+, Duration, Employment & Financials).');
-                        triggerSound?.('alert');
-                        return;
-                      }
+                if (res.error && !res.error.includes('Sign in with a verified') && !res.error.includes('not initialized')) {
+                  setIsSubmittingCanadaVisa(false);
+                  onShowToast(res.error);
+                  triggerSound?.('alert');
+                  return;
+                }
 
-                      setIsSubmittingCanadaVisa(true);
-                      const res = await applyCanadaVisaServer({
-                        fullName: canadaFormName.trim(),
-                        age: numAge,
-                        currentNigerianState: canadaFormState,
-                        travelPurpose: canadaFormPurpose,
-                        intendedDuration: canadaFormDuration.trim(),
-                        employmentStatus: canadaFormEmployment.trim(),
-                        financialInfo: canadaFormFinancials.trim(),
-                      });
+                const nowStr = new Date().toLocaleDateString('en-GB');
+                const appRef = `IRCC-CA-${Math.floor(10000000 + Math.random() * 89999999)}`;
+                setImmSubmittedRef(appRef);
+
+                const issuedDoc: UserDocument = (res.issuedDocuments && res.issuedDocuments.find((d) => d.country === 'Canada')) || {
+                  id: `doc_can_${activePathway.permitType}_${Date.now()}`,
+                  type: activePathway.permitType,
+                  title: activePathway.permitTitle,
+                  country: 'Canada',
+                  documentNumber: appRef,
+                  issueDate: nowStr,
+                  expiryDate: canadaFormPurpose === 'Permanent Relocation' ? 'Permanent' : canadaFormDuration.trim(),
+                  status: canadaFormPurpose === 'Permanent Relocation' ? 'Permanent' : 'Valid',
+                  visaType: canadaFormPurpose,
+                  desc: `Simulated In-Game Document · ${canadaFormName.trim()} (${canadaFormState} Origin) • Destination: ${visaAnswerDest} • ${canadaFormEmployment}`,
+                  costNGN: fee,
+                  institution: 'IRCC Canada High Commission',
+                };
+
+                const mergedDocs = Array.isArray(res.account?.ownedDocuments)
+                  ? res.account.ownedDocuments
+                  : [issuedDoc, ...ownedDocs.filter((d) => !(d.country === 'Canada' && d.type === activePathway.permitType))];
+
+                const nextReceipts = Array.isArray(res.account?.receipts)
+                  ? res.account.receipts
+                  : [
+                      res.receipt || {
+                        id: `IRCC_${Date.now()}`,
+                        title: `Canada ${activePathway.label} (${activePathway.permitTitle})`,
+                        category: 'immigration' as const,
+                        amount: fee,
+                        date: nowStr,
+                        type: 'debit' as const,
+                        currency: 'NGN' as const,
+                      },
+                      ...(Array.isArray(userProfile?.receipts) ? userProfile.receipts : []),
+                    ];
+
+                if (userProfile && res.account?.ngnKobo) {
+                  const srvNgnMajor = minorToMajorNumber(res.account.ngnKobo);
+                  persistProfileUpdate({
+                    ...userProfile,
+                    ngnKobo: res.account.ngnKobo,
+                    cashNaira: 0,
+                    bankNaira: srvNgnMajor,
+                    ownedDocuments: mergedDocs,
+                    immigrationStatus: canadaFormPurpose === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED',
+                    receipts: nextReceipts,
+                  });
+                } else if (userProfile) {
+                  if (isOwner) {
+                    persistProfileUpdate({
+                      ...userProfile,
+                      ownedDocuments: mergedDocs,
+                      immigrationStatus: canadaFormPurpose === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED',
+                      receipts: nextReceipts,
+                    });
+                  } else {
+                    const debited = debitNGNProfile(fee, {
+                      ownedDocuments: mergedDocs,
+                      immigrationStatus: canadaFormPurpose === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED',
+                      receipts: nextReceipts,
+                    });
+                    if (!debited) {
                       setIsSubmittingCanadaVisa(false);
+                      onShowToast(`Insufficient funds! Fee is ₦${fee.toLocaleString()}.`);
+                      triggerSound?.('alert');
+                      return;
+                    }
+                  }
+                } else {
+                  onUpdateMoney(-fee);
+                }
 
-                      if (res.error && !res.error.includes('Sign in with a verified') && !res.error.includes('not initialized')) {
-                        onShowToast(res.error);
-                        triggerSound?.('alert');
-                        return;
-                      }
+                // Step 7: Live Processing & Tracking progression -> Step 8 Issuance
+                setImmWizardStep(7);
+                setImmTrackingStage('Submitted');
+                setTimeout(() => setImmTrackingStage('Under Review'), 550);
+                setTimeout(() => setImmTrackingStage('Security & Medical Cleared'), 1150);
+                setTimeout(() => {
+                  setImmTrackingStage('Approved');
+                  setIsSubmittingCanadaVisa(false);
+                  onShowToast(`🇨🇦 APPROVED! ${activePathway.permitTitle} issued to your Documents wallet!`);
+                  onLogAction('lifestyle', `IRCC Approved ${activePathway.permitTitle} (-₦${fee.toLocaleString()})`);
+                  triggerSound?.('success');
+                }, 1750);
+              };
 
-                      const nowStr = new Date().toLocaleDateString('en-GB');
-                      const existingDocs = Array.isArray(userProfile?.ownedDocuments) ? userProfile.ownedDocuments : [];
-                      const fallbackDocs: UserDocument[] = res.issuedDocuments && res.issuedDocuments.length > 0
-                        ? res.issuedDocuments
-                        : [
-                            ...(existingDocs.some((d) => d.type === 'passport' && d.country === 'Nigeria')
-                              ? []
-                              : [
-                                  {
-                                    id: `doc_ngp_${Date.now()}`,
-                                    type: 'passport' as const,
-                                    title: 'Federal Republic of Nigeria e-Passport',
-                                    country: 'Nigeria' as const,
-                                    documentNumber: `NGA-${Math.floor(1000000 + Math.random() * 8999999)}`,
-                                    issueDate: nowStr,
-                                    expiryDate: '10 Years',
-                                    status: 'Valid' as const,
-                                    desc: `Issued to ${canadaFormName.trim()} (${canadaFormState} Origin) by Nigeria Immigration Service.`,
-                                    institution: 'Nigeria Immigration Service (NIS)',
-                                  },
-                                ]),
-                            {
-                              id: `doc_can_${Date.now()}`,
-                              type: 'visa' as const,
-                              title: `Canada ${canadaFormPurpose} Visa (IRCC Approval)`,
-                              country: 'Canada' as const,
-                              documentNumber: `IRCC-CA-${Math.floor(10000000 + Math.random() * 89999999)}`,
-                              issueDate: nowStr,
-                              expiryDate: canadaFormDuration.trim(),
-                              status: 'Valid' as const,
-                              desc: `Applicant: ${canadaFormName.trim()} (${canadaFormState}) • ${canadaFormEmployment}`,
-                              institution: 'IRCC Canada High Commission',
-                            },
-                          ];
+              return (
+                <div className="space-y-3 text-left">
+                  {/* Portal Banner */}
+                  <div className="bg-gradient-to-r from-red-950/90 via-rose-950/80 to-zinc-950 border border-red-500/40 rounded-2xl p-3.5 shadow-lg">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-2xl">🇨🇦</span>
+                        <div>
+                          <h3 className="text-xs font-black text-red-200 uppercase">NIS &amp; IRCC CANADA PORTAL</h3>
+                          <p className="text-[10px] text-zinc-400">Exclusive Canada Immigration &amp; Permit Desk</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCurrentApp('documents')}
+                        className="px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-200 text-[9px] font-bold hover:border-red-400 cursor-pointer"
+                      >
+                        My Docs ({ownedDocs.length})
+                      </button>
+                    </div>
+                  </div>
 
-                      const mergedDocs = Array.isArray(res.account?.ownedDocuments)
-                        ? res.account.ownedDocuments
-                        : [...existingDocs.filter((d) => !(d.country === 'Canada' && d.type === 'visa')), ...fallbackDocs];
-                      const nextReceipts = Array.isArray(res.account?.receipts)
-                        ? res.account.receipts
-                        : [
-                            res.receipt || {
-                              id: `IRCC_${Date.now()}`,
-                              title: `Canada Visa & Passport Processing (${canadaFormPurpose})`,
-                              category: 'immigration' as const,
-                              amount: fee,
-                              date: nowStr,
-                              type: 'debit' as const,
-                              currency: 'NGN' as const,
-                            },
-                            ...(Array.isArray(userProfile?.receipts) ? userProfile.receipts : []),
-                          ];
+                  {/* Stepper Progress Bar (Steps 1-8) */}
+                  <div className="grid grid-cols-7 gap-1 bg-zinc-950 border border-zinc-800 rounded-xl p-1.5">
+                    {[
+                      { step: 1 as const, label: 'Country' },
+                      { step: 2 as const, label: 'Purpose' },
+                      { step: 3 as const, label: 'Docs' },
+                      { step: 4 as const, label: 'Form' },
+                      { step: 5 as const, label: 'Verify' },
+                      { step: 6 as const, label: 'Pay' },
+                      { step: 7 as const, label: 'Status' },
+                    ].map((s) => {
+                      const active = immWizardStep === s.step;
+                      const done = immWizardStep > s.step || (s.step === 7 && immTrackingStage === 'Approved');
+                      return (
+                        <button
+                          key={s.step}
+                          type="button"
+                          onClick={() => {
+                            if (s.step < 7 || immTrackingStage !== 'Idle') setImmWizardStep(s.step);
+                          }}
+                          className={`py-1 rounded-lg text-[8px] font-mono font-black transition-all cursor-pointer ${
+                            active
+                              ? 'bg-red-600 text-white shadow'
+                              : done
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-zinc-900 text-zinc-500'
+                          }`}
+                        >
+                          {s.step}.{s.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                      if (userProfile && res.account?.ngnKobo) {
-                        const srvNgnMajor = minorToMajorNumber(res.account.ngnKobo);
-                        persistProfileUpdate({
-                          ...userProfile,
-                          ngnKobo: res.account.ngnKobo,
-                          cashNaira: 0,
-                          bankNaira: srvNgnMajor,
-                          ownedDocuments: mergedDocs,
-                          immigrationStatus: 'CANADA_VISA_APPROVED',
-                          receipts: nextReceipts,
-                        });
-                      } else if (userProfile) {
-                        debitNGNProfile(fee, {
-                          ownedDocuments: mergedDocs,
-                          immigrationStatus: 'CANADA_VISA_APPROVED',
-                          receipts: nextReceipts,
-                        });
-                      } else {
-                        onUpdateMoney(-fee);
-                      }
+                  {/* STEP 1: DESTINATION SELECTOR — CANADA ONLY */}
+                  {immWizardStep === 1 && (
+                    <div className="p-4 rounded-2xl bg-zinc-950 border border-red-500/40 space-y-3">
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 1 of 10 · Destination Selector</div>
+                      <h4 className="text-xs font-black text-white">Select Destination Country</h4>
 
-                      onShowToast(`🇨🇦 APPROVED IMMEDIATELY! Your Canada Visa & Nigerian Passport are active — cleared to book flights to Canada!`);
-                      onLogAction('lifestyle', `IRCC Approved Canada ${canadaFormPurpose} Visa (-₦${fee.toLocaleString()})`);
-                      triggerSound?.('success');
-                    }}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-red-700 hover:from-red-500 text-white font-black text-xs shadow-lg cursor-pointer transition-all disabled:opacity-60"
-                  >
-                    {isSubmittingCanadaVisa
-                      ? 'Submitting to IRCC & NIS...'
-                      : `Submit Application & Issue Instantly (₦${ECONOMY_CONFIG.canadaVisaFeeNGN.toLocaleString()})`}
-                  </button>
+                      <div className="p-3 rounded-xl bg-red-950/35 border-2 border-red-500/70 flex items-center justify-between">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-2xl">🇨🇦</span>
+                          <div>
+                            <div className="text-xs font-black text-white">Canada (Federal &amp; Provincial)</div>
+                            <div className="text-[10px] text-emerald-300 font-bold">Sole Open International Destination · 150 Cities</div>
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500 text-black font-black text-[9px]">SELECTED</span>
+                      </div>
 
-                  {(userProfile?.immigrationStatus === 'CANADA_VISA_APPROVED' || userProfile?.immigrationStatus === 'CANADA_RESIDENT') && (
+                      <div className="p-2.5 rounded-xl bg-zinc-900/70 border border-zinc-800 text-[10px] text-zinc-400">
+                        Notice: International immigration processing is restricted exclusively to <strong className="text-white">Canada</strong>. Simulated in-game visas and permits are issued strictly for in-game travel and border clearance.
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImmWizardStep(2);
+                          triggerSound?.('coin');
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-black text-xs cursor-pointer"
+                      >
+                        Step 2: Choose Purpose of Travel →
+                      </button>
+                    </div>
+                  )}
+
+                  {/* STEP 2: PURPOSE OF TRAVEL */}
+                  {immWizardStep === 2 && (
+                    <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-3">
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 2 of 10 · Travel Category</div>
+                      <h4 className="text-xs font-black text-white">Select Purpose of Travel to Canada</h4>
+
+                      <div className="space-y-2">
+                        {(Object.values(PURPOSE_PATHWAYS)).map((p) => {
+                          const selected = canadaFormPurpose === p.purpose;
+                          return (
+                            <button
+                              key={p.purpose}
+                              type="button"
+                              onClick={() => {
+                                setCanadaFormPurpose(p.purpose);
+                                setCanadaFormDuration(p.stayLabel);
+                                triggerSound?.('coin');
+                              }}
+                              className={`w-full p-3 rounded-xl border text-left transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                                selected
+                                  ? 'bg-red-950/40 border-red-500 shadow-md'
+                                  : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-600'
+                              }`}
+                            >
+                              <div className="flex items-start gap-2">
+                                <span className="text-xl">{p.icon}</span>
+                                <div>
+                                  <div className="text-xs font-black text-white">{p.label}</div>
+                                  <div className="text-[10px] text-zinc-400">{p.summary}</div>
+                                  <div className="text-[9px] font-mono text-sky-300 mt-0.5">{p.badge} · {p.requiredPrereqs.length} Prerequisites</div>
+                                </div>
+                              </div>
+                              <span className="text-[11px] font-mono font-black text-amber-300 shrink-0">
+                                ₦{p.feeNGN.toLocaleString()}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => setImmWizardStep(1)} className="px-3 py-2 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold cursor-pointer">
+                          ← Back
+                        </button>
+                        <button type="button" onClick={() => setImmWizardStep(3)} className="flex-1 py-2 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-black text-xs cursor-pointer">
+                          Step 3: Required Documents →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 3: DYNAMIC REQUIRED DOCUMENTS CHECKLIST */}
+                  {immWizardStep === 3 && (
+                    <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-3">
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 3 of 10 · Dynamic Checklist ({activePathway.label})</div>
+                      <h4 className="text-xs font-black text-white">Required Prerequisites for {activePathway.badge}</h4>
+
+                      <div className="space-y-2">
+                        {prereqChecks.map(({ spec, found }) => (
+                          <div key={spec.id} className="p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-lg shrink-0">{spec.icon}</span>
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-black text-white truncate">{spec.title}</div>
+                                <div className="text-[9px] text-zinc-400 font-mono">{spec.institution} · ₦{spec.feeNGN.toLocaleString()}</div>
+                              </div>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded text-[9px] font-mono font-bold shrink-0 ${found ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
+                              {found ? 'Owned' : 'Required'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => setImmWizardStep(2)} className="px-3 py-2 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold cursor-pointer">
+                          ← Back
+                        </button>
+                        <button type="button" onClick={() => setImmWizardStep(4)} className="flex-1 py-2 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-black text-xs cursor-pointer">
+                          Step 4: Complete Form →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 4: COMPLETE APPLICANT FORM */}
+                  {immWizardStep === 4 && (
+                    <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 4 of 10 · Official Applicant Dossier</div>
+                      <h4 className="text-xs font-black text-white">IRCC Canada Application Form</h4>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-2 space-y-1">
+                          <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Full Legal Name</label>
+                          <input
+                            type="text"
+                            value={canadaFormName}
+                            onChange={(e) => setCanadaFormName(e.target.value)}
+                            placeholder="First & Last Name"
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Age</label>
+                          <input
+                            type="number"
+                            min={16}
+                            max={110}
+                            value={canadaFormAge}
+                            onChange={(e) => setCanadaFormAge(e.target.value)}
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Nigerian State of Origin</label>
+                          <select
+                            value={canadaFormState}
+                            onChange={(e) => setCanadaFormState(e.target.value)}
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                          >
+                            {NIGERIA_36_STATES_ALPHABETICAL.map((st) => (
+                              <option key={st.id} value={st.name}>{st.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Destination Province</label>
+                          <select
+                            value={visaAnswerDest}
+                            onChange={(e) => setVisaAnswerDest(e.target.value)}
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                          >
+                            <option value="Toronto (Ontario)">Toronto (Ontario)</option>
+                            <option value="Vancouver (British Columbia)">Vancouver (BC)</option>
+                            <option value="Calgary (Alberta)">Calgary (Alberta)</option>
+                            <option value="Montreal (Quebec)">Montreal (Quebec)</option>
+                            <option value="Ottawa (National Capital)">Ottawa (Ontario)</option>
+                            <option value="Halifax (Nova Scotia)">Halifax (Nova Scotia)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Intended Stay Duration</label>
+                          <input
+                            type="text"
+                            value={canadaFormDuration}
+                            onChange={(e) => setCanadaFormDuration(e.target.value)}
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Sponsor / School / Job</label>
+                          <input
+                            type="text"
+                            value={canadaFormEmployment}
+                            onChange={(e) => setCanadaFormEmployment(e.target.value)}
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[9px] font-mono text-zinc-400 uppercase font-bold block">Settlement Funds Declaration</label>
+                        <input
+                          type="text"
+                          value={canadaFormFinancials}
+                          onChange={(e) => setCanadaFormFinancials(e.target.value)}
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                        />
+                      </div>
+
+                      <div className="flex gap-2 pt-1">
+                        <button type="button" onClick={() => setImmWizardStep(3)} className="px-3 py-2 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold cursor-pointer">
+                          ← Back
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const numAge = Number(canadaFormAge);
+                            if (canadaFormName.trim().length < 3 || !Number.isFinite(numAge) || numAge < 16 || !canadaFormDuration.trim() || !canadaFormEmployment.trim() || !canadaFormFinancials.trim()) {
+                              onShowToast('Please fill all applicant fields (Full Name 3+ chars, Age 16+, Duration, Sponsor & Funds).');
+                              triggerSound?.('alert');
+                              return;
+                            }
+                            setImmWizardStep(5);
+                          }}
+                          className="flex-1 py-2 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-black text-xs cursor-pointer"
+                        >
+                          Step 5: Verify My Documents →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 5: LIVE DOCUMENT VERIFICATION AGAINST ACCOUNT */}
+                  {immWizardStep === 5 && (
+                    <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 5 of 10 · Live Account Check</div>
+                          <h4 className="text-xs font-black text-white">Document Verification ({activePathway.badge})</h4>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-black ${allPrereqsVerified ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'}`}>
+                          {allPrereqsVerified ? 'ALL VERIFIED' : `${missingPrereqs.length} MISSING`}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        {prereqChecks.map(({ spec, found }) => (
+                          <div key={spec.id} className={`p-3 rounded-xl border ${found ? 'bg-emerald-950/25 border-emerald-500/40' : 'bg-amber-950/25 border-amber-500/40'} space-y-2`}>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-lg shrink-0">{spec.icon}</span>
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-black text-white truncate">{spec.title}</div>
+                                  <div className="text-[9px] font-mono text-zinc-400">
+                                    {found ? `Verified · #${found.documentNumber || 'OK'}` : `Missing · Official Fee ₦${spec.feeNGN.toLocaleString()}`}
+                                  </div>
+                                </div>
+                              </div>
+                              {found ? (
+                                <span className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-black text-[9px] shrink-0">
+                                  ✅ Verified
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => obtainPrereqDoc(spec)}
+                                  className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-black text-[9px] shrink-0 cursor-pointer"
+                                >
+                                  Obtain (₦{spec.feeNGN.toLocaleString()})
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => setImmWizardStep(4)} className="px-3 py-2 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold cursor-pointer">
+                          ← Back
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!allPrereqsVerified}
+                          onClick={() => setImmWizardStep(6)}
+                          className={`flex-1 py-2 rounded-xl font-black text-xs cursor-pointer ${
+                            allPrereqsVerified
+                              ? 'bg-gradient-to-r from-red-600 to-rose-600 text-white'
+                              : 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
+                          }`}
+                        >
+                          {allPrereqsVerified ? 'Step 6: Fee Summary & Payment →' : `Obtain ${missingPrereqs.length} Missing Doc(s) First`}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 6: FEE PAYMENT & SUBMISSION */}
+                  {immWizardStep === 6 && (
+                    <div className="p-4 rounded-2xl bg-zinc-950 border border-red-500/40 space-y-3">
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 6 of 10 · Assessment Fee &amp; Submit</div>
+                      <h4 className="text-xs font-black text-white">Review Application Summary</h4>
+
+                      <div className="p-3 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-1.5 text-[10px] font-mono">
+                        <div className="flex justify-between"><span className="text-zinc-400">Applicant:</span><span className="text-white font-bold">{canadaFormName} ({canadaFormAge} yrs)</span></div>
+                        <div className="flex justify-between"><span className="text-zinc-400">Corridor:</span><span className="text-white font-bold">{canadaFormState} ➔ {visaAnswerDest}</span></div>
+                        <div className="flex justify-between"><span className="text-zinc-400">Permit Stream:</span><span className="text-sky-300 font-bold">{activePathway.permitTitle}</span></div>
+                        <div className="flex justify-between"><span className="text-zinc-400">Prerequisites:</span><span className="text-emerald-300 font-bold">{prereqChecks.length}/{prereqChecks.length} Verified</span></div>
+                        <div className="pt-1.5 border-t border-zinc-800 flex justify-between text-xs">
+                          <span className="text-zinc-300 font-bold">Total IRCC Fee:</span>
+                          <span className="text-amber-300 font-black">₦{activePathway.feeNGN.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between text-[10px]">
+                          <span className="text-zinc-400">Your NGN Balance:</span>
+                          <span className={getEffectiveNGN() >= activePathway.feeNGN ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                            {formatNaira(getEffectiveNGN())}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => setImmWizardStep(5)} className="px-3 py-2 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold cursor-pointer">
+                          ← Back
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmittingCanadaVisa}
+                          onClick={handleSubmitCanadaApplication}
+                          className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-red-700 text-white font-black text-xs shadow-lg cursor-pointer disabled:opacity-60"
+                        >
+                          {isSubmittingCanadaVisa ? 'Processing Fee...' : `Pay ₦${activePathway.feeNGN.toLocaleString()} & Submit →`}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEPS 7, 8 & 9: LIVE PROCESSING TRACKER -> ISSUED VISA/PERMIT -> PROCEED TO FLIGHT APP */}
+                  {immWizardStep === 7 && (
+                    <div className="p-4 rounded-2xl bg-zinc-950 border border-emerald-500/40 space-y-3">
+                      <div className="text-[9px] font-mono text-emerald-400 uppercase font-bold">Steps 7 – 9 · Live Tracking &amp; Issuance</div>
+                      <h4 className="text-xs font-black text-white">
+                        IRCC File {immSubmittedRef || 'IRCC-CA-PENDING'}
+                      </h4>
+
+                      <div className="space-y-1.5">
+                        {(['Submitted', 'Under Review', 'Security & Medical Cleared', 'Approved'] as const).map((stage, i) => {
+                          const order = ['Idle', 'Submitted', 'Under Review', 'Security & Medical Cleared', 'Approved'];
+                          const curIdx = order.indexOf(immTrackingStage);
+                          const reached = curIdx >= i + 1;
+                          return (
+                            <div key={stage} className={`p-2 rounded-xl border flex items-center justify-between text-[10px] font-mono ${reached ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200' : 'bg-zinc-900/60 border-zinc-800 text-zinc-500'}`}>
+                              <span>{stage}</span>
+                              <span>{reached ? '✓ Completed' : 'Pending...'}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {immTrackingStage === 'Approved' && (
+                        <div className="p-3 rounded-xl bg-gradient-to-br from-emerald-950/80 to-zinc-950 border border-emerald-400/50 space-y-2.5">
+                          <div className="text-xs font-black text-emerald-300">
+                            🎉 Step 8 Complete: {activePathway.permitTitle} Issued!
+                          </div>
+                          <p className="text-[10px] text-zinc-300">
+                            Your Simulated In-Game Document has been saved to the Documents App. You are now cleared for CBSA entry at Toronto Pearson (YYZ).
+                          </p>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setCurrentApp('documents')}
+                              className="px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-white font-bold text-[10px] cursor-pointer"
+                            >
+                              View in Documents
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFlightTab('international');
+                                setSelectedIntlDestId('canada');
+                                setCurrentApp('flight');
+                              }}
+                              className="flex-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer"
+                            >
+                              Step 9: Proceed to Flight App ✈️
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Persistent Active Canada Travel Shortcut when player already owns valid visa/permit */}
+                  {isClearedForCanada && immWizardStep < 7 && (
                     <div className="p-2.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 flex items-center justify-between text-[10px]">
-                      <span className="text-emerald-300 font-bold">✅ Canada Travel Cleared (Visa &amp; Passport Verified)</span>
+                      <span className="text-emerald-300 font-bold">✅ Active Canadian Travel Permit Verified</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -6299,479 +6812,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                         }}
                         className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black font-black cursor-pointer"
                       >
-                        Fly to Canada ✈️
+                        Proceed to Flight App ✈️
                       </button>
                     </div>
                   )}
                 </div>
-
-                {/* Specialized Canada Pathways & General Documents */}
-                <div className="space-y-3">
-                  {/* --- SECTION 1: CANADA (ONLY INTERNATIONAL DESTINATION) --- */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-base">🇨🇦</span>
-                        <span className="text-xs font-black text-white uppercase tracking-wider">
-                          Additional Canada Pathways
-                        </span>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400 text-emerald-300 text-[9px] font-mono font-black uppercase">
-                        Exclusive International Corridor
-                      </span>
-                    </div>
-
-                    {[
-                      {
-                        id: 'can_tourist_visa',
-                        type: 'visa' as const,
-                        title: 'Canada Visitor Visa (V-1 Subclass)',
-                        country: 'Canada' as const,
-                        feeNGN: 250000,
-                        feeDisplay: '₦250,000',
-                        badge: '10-Yr Multiple Entry',
-                        icon: '🍁',
-                        desc: 'Official Temporary Resident Visa allowing travel and tourism across all 150 Canadian cities.',
-                        status: 'Valid' as const,
-                        institution: 'IRCC · Government of Canada',
-                      },
-                      {
-                        id: 'can_study_permit',
-                        type: 'study_permit' as const,
-                        title: 'Canada Study Permit & Work Authorization',
-                        country: 'Canada' as const,
-                        feeNGN: 650000,
-                        feeDisplay: '₦650,000',
-                        badge: 'Study + 20hr Work',
-                        icon: '🎓',
-                        desc: 'Authorizes full-time study at U of T, McGill, UBC and designated learning institutions with off-campus work.',
-                        status: 'Valid' as const,
-                        institution: 'IRCC & EduCanada',
-                      },
-                      {
-                        id: 'can_express_entry',
-                        type: 'pr_card' as const,
-                        title: 'Canada Express Entry (FSWP PR Nomination)',
-                        country: 'Canada' as const,
-                        feeNGN: 1200000,
-                        feeDisplay: '₦1,200,000',
-                        badge: 'Permanent Residence',
-                        icon: '🍁',
-                        desc: 'Federal Skilled Worker Program invitation to apply and comprehensive permanent residency landing clearance.',
-                        status: 'Permanent' as const,
-                        institution: 'IRCC Express Entry Pool',
-                      },
-                      {
-                        id: 'can_pnp',
-                        type: 'work_permit' as const,
-                        title: 'Canada Provincial Nominee Program (PNP)',
-                        country: 'Canada' as const,
-                        feeNGN: 1500000,
-                        feeDisplay: '₦1,500,000',
-                        badge: 'Provincial Allocation',
-                        icon: '🍁',
-                        desc: 'Provincial nomination across Ontario (OINP), British Columbia (BC PNP) or Alberta Advantage Immigration.',
-                        status: 'Permanent' as const,
-                        institution: 'Provincial Ministries of Immigration',
-                      },
-                      {
-                        id: 'can_pr_card',
-                        type: 'pr_card' as const,
-                        title: 'Official Canadian Permanent Resident (PR) Card',
-                        country: 'Canada' as const,
-                        feeNGN: 450000,
-                        feeDisplay: '₦450,000',
-                        badge: 'Official Wallet PR Card',
-                        icon: '🪪',
-                        desc: 'Government of Canada biometric Maple PR card required for commercial airline boarding into Canadian airspace.',
-                        status: 'Permanent' as const,
-                        institution: 'Immigration, Refugees and Citizenship Canada',
-                      },
-                      {
-                        id: 'can_citizenship',
-                        type: 'citizenship' as const,
-                        title: 'Canadian Citizenship Grant & Passport',
-                        country: 'Canada' as const,
-                        feeNGN: 2500000,
-                        feeDisplay: '₦2,500,000',
-                        badge: 'Full Citizenship & Passport',
-                        icon: '🇨🇦',
-                        desc: 'Oath of Canadian citizenship certificate and biometric Royal Canadian passport with visa-free global travel.',
-                        status: 'Permanent' as const,
-                        institution: 'His Majesty King Charles III & IRCC',
-                      },
-                    ].map((item) => {
-                      const alreadyOwned = (userProfile?.ownedDocuments || []).some(
-                        (d) => d.id === item.id || d.title === item.title
-                      );
-                      return (
-                        <div
-                          key={item.id}
-                          className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-red-500/40 transition-all space-y-2 shadow-md"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2.5">
-                              <span className="text-2xl shrink-0">{item.icon}</span>
-                              <div>
-                                <div className="text-xs font-black text-white">{item.title}</div>
-                                <div className="text-[10px] text-zinc-400 font-mono">{item.badge} · {item.institution}</div>
-                              </div>
-                            </div>
-                            <span className="text-xs font-mono font-black text-amber-300 shrink-0">
-                              {item.feeDisplay}
-                            </span>
-                          </div>
-
-                          <p className="text-[10px] text-zinc-400">{item.desc}</p>
-
-                          <div className="flex items-center justify-between pt-1 border-t border-zinc-900">
-                            <span className="text-[9px] font-mono text-zinc-500">
-                              Instant Assessment &amp; Issuance
-                            </span>
-                            {alreadyOwned ? (
-                              <button
-                                type="button"
-                                onClick={() => setCurrentApp('documents')}
-                                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-300 font-bold text-[10px] cursor-pointer flex items-center gap-1"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                Owned (View in Docs)
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedImmigrationItem(item);
-                                  triggerSound?.('coin');
-                                }}
-                                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-black text-[10px] shadow cursor-pointer transition-all"
-                              >
-                                Apply Now ({item.feeDisplay})
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* --- SECTION 2: GENERAL PREREQUISITE DOCUMENTS (ACTIVE) --- */}
-                  <div className="space-y-2 pt-2 border-t border-zinc-900">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-base">🛂</span>
-                        <span className="text-xs font-black text-white uppercase tracking-wider">
-                          General Clearance &amp; Passports
-                        </span>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400 text-sky-300 text-[9px] font-mono font-black uppercase">
-                        Universal
-                      </span>
-                    </div>
-
-                    {[
-                      {
-                        id: 'gen_passport',
-                        type: 'passport' as const,
-                        title: 'Standard 64-Page Smart ECOWAS International Passport',
-                        country: 'Nigeria' as const,
-                        feeNGN: 50000,
-                        feeDisplay: '₦50,000',
-                        badge: '10-Year Validity',
-                        icon: '🛂',
-                        desc: 'Official biometric international passport booklet issued by Nigeria Immigration Service (NIS).',
-                        status: 'Valid' as const,
-                        institution: 'Nigeria Immigration Service (NIS)',
-                      },
-                      {
-                        id: 'gen_nin',
-                        type: 'nin_slip' as const,
-                        title: 'National Identification Number (NIN) Digital Slip',
-                        country: 'Nigeria' as const,
-                        feeNGN: 5000,
-                        feeDisplay: '₦5,000',
-                        badge: 'Federal NIMC Identity',
-                        icon: '🪪',
-                        desc: 'Verified biometric digital NIN card issued by National Identity Management Commission (NIMC).',
-                        status: 'Permanent' as const,
-                        institution: 'National Identity Management Commission (NIMC)',
-                      },
-                      {
-                        id: 'gen_police',
-                        type: 'police_clearance' as const,
-                        title: 'Nigeria Police Force Character Clearance Certificate',
-                        country: 'General' as const,
-                        feeNGN: 25000,
-                        feeDisplay: '₦25,000',
-                        badge: 'Criminal Record Check',
-                        icon: '🛡️',
-                        desc: 'Official CID Alagbon police character certificate proving clear criminal background for IRCC Canada.',
-                        status: 'Valid' as const,
-                        institution: 'Nigeria Police Force CID',
-                      },
-                      {
-                        id: 'gen_yellow_card',
-                        type: 'yellow_card' as const,
-                        title: 'Yellow Fever & Polio International Vaccination Card',
-                        country: 'General' as const,
-                        feeNGN: 15000,
-                        feeDisplay: '₦15,000',
-                        badge: 'Port Health Approved',
-                        icon: '💉',
-                        desc: 'Mandatory international health vaccination certificate issued by Federal Ministry of Health Port Health.',
-                        status: 'Valid' as const,
-                        institution: 'Federal Ministry of Health',
-                      },
-                      {
-                        id: 'gen_medical',
-                        type: 'medical_exam' as const,
-                        title: 'Upfront Certified Immigration Medical Examination',
-                        country: 'General' as const,
-                        feeNGN: 85000,
-                        feeDisplay: '₦85,000',
-                        badge: 'IOM Panel Physician',
-                        icon: '🩺',
-                        desc: 'Panel physician clinical physical exam, chest X-ray, and certified lab tests required for Canadian clearance.',
-                        status: 'Valid' as const,
-                        institution: 'IOM Migration Health Assessment Centre',
-                      },
-                    ].map((item) => {
-                      const alreadyOwned = (userProfile?.ownedDocuments || []).some(
-                        (d) => d.id === item.id || d.title === item.title
-                      );
-                      return (
-                        <div
-                          key={item.id}
-                          className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-sky-500/40 transition-all space-y-2 shadow-md"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2.5">
-                              <span className="text-2xl shrink-0">{item.icon}</span>
-                              <div>
-                                <div className="text-xs font-black text-white">{item.title}</div>
-                                <div className="text-[10px] text-zinc-400 font-mono">{item.badge} · {item.institution}</div>
-                              </div>
-                            </div>
-                            <span className="text-xs font-mono font-black text-amber-300 shrink-0">
-                              {item.feeDisplay}
-                            </span>
-                          </div>
-
-                          <p className="text-[10px] text-zinc-400">{item.desc}</p>
-
-                          <div className="flex items-center justify-between pt-1 border-t border-zinc-900">
-                            <span className="text-[9px] font-mono text-zinc-500">
-                              Required for IRCC Clearance
-                            </span>
-                            {alreadyOwned ? (
-                              <button
-                                type="button"
-                                onClick={() => setCurrentApp('documents')}
-                                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-300 font-bold text-[10px] cursor-pointer flex items-center gap-1"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                Owned (View in Docs)
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (moneyNGN < item.feeNGN) {
-                                    onShowToast(`Insufficient funds! ${item.title} processing fee is ${item.feeDisplay}.`);
-                                    triggerSound?.('alert');
-                                    return;
-                                  }
-                                  const docNum = `DOC-${Math.floor(100000 + Math.random() * 900000)}`;
-                                  const newDoc: UserDocument = {
-                                    id: item.id,
-                                    type: item.type,
-                                    title: item.title,
-                                    country: item.country,
-                                    documentNumber: docNum,
-                                    issueDate: new Date().toLocaleDateString('en-GB'),
-                                    expiryDate: item.status === 'Permanent' ? 'No Expiry (Lifetime)' : 'Valid for 10 Years',
-                                    status: item.status,
-                                    desc: item.desc,
-                                    costNGN: item.feeNGN,
-                                    institution: item.institution,
-                                  };
-                                  if (userProfile) {
-                                    const nextDocs = [...(Array.isArray(userProfile.ownedDocuments) ? userProfile.ownedDocuments : []), newDoc];
-                                    const nextReceipts = [
-                                      {
-                                        id: `TX_DOC_${Date.now()}`,
-                                        title: `Immigration Processing: ${item.title}`,
-                                        category: 'immigration' as const,
-                                        amount: item.feeNGN,
-                                        date: new Date().toLocaleDateString(),
-                                        type: 'debit' as const,
-                                        currency: 'NGN' as const,
-                                      },
-                                      ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : []),
-                                    ];
-                                    debitNGNProfile(item.feeNGN, { ownedDocuments: nextDocs, receipts: nextReceipts });
-                                  } else {
-                                    onUpdateMoney(-item.feeNGN);
-                                  }
-                                  onShowToast(`🎉 Issued! ${item.title} has been added to your Documents app.`);
-                                  triggerSound?.('success');
-                                }}
-                                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-black text-[10px] shadow cursor-pointer transition-all"
-                              >
-                                Process ({item.feeDisplay})
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Interactive Assessment Modal for Canada Applications */}
-                {selectedImmigrationItem && (
-                  <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3">
-                    <div className="w-full max-w-sm bg-zinc-950 border-2 border-red-500/60 rounded-3xl p-5 shadow-[0_0_50px_rgba(239,68,68,0.3)] text-left space-y-4">
-                      <div className="flex items-start justify-between pb-3 border-b border-zinc-800">
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-2xl">🇨🇦</span>
-                          <div>
-                            <span className="text-[9px] font-mono font-bold text-red-400 uppercase tracking-widest block">
-                              IRCC Official Application
-                            </span>
-                            <h4 className="text-xs font-black text-white">{selectedImmigrationItem.title}</h4>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedImmigrationItem(null)}
-                          className="text-zinc-500 hover:text-white p-1 rounded-xl"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      <div className="space-y-3 text-xs">
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block">
-                            1. Intended Canadian Settlement Province / City:
-                          </label>
-                          <select
-                            value={visaAnswerDest}
-                            onChange={(e) => setVisaAnswerDest(e.target.value)}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
-                          >
-                            <option value="Toronto (Ontario)">Toronto (Ontario) — Commercial Hub</option>
-                            <option value="Vancouver (British Columbia)">Vancouver (British Columbia) — Pacific Gateway</option>
-                            <option value="Montreal (Quebec)">Montreal (Quebec) — Cultural Metropolis</option>
-                            <option value="Ottawa (National Capital)">Ottawa (National Capital) — Parliament</option>
-                            <option value="Calgary (Alberta)">Calgary (Alberta) — Energy & Rocky Mountains</option>
-                            <option value="Halifax (Nova Scotia)">Halifax (Nova Scotia) — Atlantic Seaboard</option>
-                          </select>
-                        </div>
-
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block">
-                            2. Professional Qualification & Language Tier:
-                          </label>
-                          <select
-                            value={visaAnswerStream}
-                            onChange={(e) => setVisaAnswerStream(e.target.value)}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
-                          >
-                            <option value="Federal Skilled Worker (Express Entry)">CLB 9+ Advanced English / French (FSWP)</option>
-                            <option value="Provincial Nominee Stream (PNP)">Provincial Labour Market Shortage Endorsement</option>
-                            <option value="Canadian University Admission Offer">Designated Learning Institution (DLI) Enrolled</option>
-                            <option value="Tech & Executive Professional">Global Talent Stream / Executive Transfer</option>
-                          </select>
-                        </div>
-
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block">
-                            3. Civic Declaration & Clearances:
-                          </label>
-                          <select
-                            value={visaAnswerFunds}
-                            onChange={(e) => setVisaAnswerFunds(e.target.value)}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
-                          >
-                            <option value="Certified Settlement Funds Available">Verified Proof of Settlement Funds + Clear Record</option>
-                            <option value="Full Biometric & Health Clearance">Panel Physician Medical + Police Character Certified</option>
-                          </select>
-                        </div>
-
-                        <div className="p-2.5 rounded-xl bg-red-950/40 border border-red-500/30 flex items-center justify-between text-[11px] font-mono">
-                          <span className="text-zinc-300">Application & Biometrics Fee:</span>
-                          <span className="text-amber-300 font-black">{selectedImmigrationItem.feeDisplay}</span>
-                        </div>
-                      </div>
-
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedImmigrationItem(null)}
-                          className="flex-1 py-2 rounded-xl bg-zinc-900 text-zinc-400 text-xs font-bold"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (moneyNGN < selectedImmigrationItem.feeNGN) {
-                              onShowToast(`Insufficient funds! Fee is ${selectedImmigrationItem.feeDisplay}.`);
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            onUpdateMoney(-selectedImmigrationItem.feeNGN);
-                            const docNum = `CAN-${selectedImmigrationItem.type.toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`;
-                            const newDoc: UserDocument = {
-                              id: selectedImmigrationItem.id,
-                              type: selectedImmigrationItem.type,
-                              title: selectedImmigrationItem.title,
-                              country: 'Canada',
-                              documentNumber: docNum,
-                              issueDate: new Date().toLocaleDateString('en-CA'),
-                              validityWeeks: selectedImmigrationItem.status === 'Permanent' ? undefined : (selectedImmigrationItem.type === 'visa' ? 1 : 2),
-                              expiresAtTimestamp: selectedImmigrationItem.status === 'Permanent' ? undefined : Date.now() + (selectedImmigrationItem.type === 'visa' ? 7 : 14) * 86400000,
-                              expiryDate: selectedImmigrationItem.status === 'Permanent'
-                                ? 'Permanent (Lifetime)'
-                                : selectedImmigrationItem.type === 'visa'
-                                ? 'Expires in 1 Week'
-                                : 'Expires in 2 Weeks',
-                              status: selectedImmigrationItem.status,
-                              isExpired: false,
-                              desc: `${selectedImmigrationItem.desc} Registered for ${visaAnswerDest} via ${visaAnswerStream}.`,
-                              costNGN: selectedImmigrationItem.feeNGN,
-                              institution: selectedImmigrationItem.institution,
-                            };
-                            if (userProfile) {
-                              if (!Array.isArray(userProfile.ownedDocuments)) userProfile.ownedDocuments = [];
-                              userProfile.ownedDocuments.push(newDoc);
-                              if (!Array.isArray(userProfile.receipts)) userProfile.receipts = [];
-                              userProfile.receipts.unshift({
-                                id: `TX_IMM_${Date.now()}`,
-                                title: `IRCC Approval: ${selectedImmigrationItem.title}`,
-                                category: 'immigration',
-                                amount: selectedImmigrationItem.feeNGN,
-                                date: new Date().toLocaleDateString(),
-                                type: 'debit',
-                                currency: 'NGN',
-                              });
-                            }
-                            setSelectedImmigrationItem(null);
-                            onShowToast(`🇨🇦 CONGRATULATIONS! Your ${newDoc.title} is officially approved by IRCC! View in Documents app.`);
-                            triggerSound?.('success');
-                          }}
-                          className="flex-1 py-2 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-black text-xs shadow-lg cursor-pointer hover:scale-105 active:scale-95 transition-all"
-                        >
-                          Pay & Submit
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+              );
+            })()}
 
             {/* =============================================================
                 10. DEVICE STORE (88+ PHONES INCLUDING XIAOMI 18 EDITIONS)
@@ -6783,7 +6830,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                     <h3 className="text-xs font-black text-indigo-200">Computer Village Tech Hub</h3>
                     <p className="text-[10px] text-zinc-400">
                       {deviceStoreTab === 'laptops'
-                        ? `${laptopCatalog.length} Developer Laptops · Unlocks Desktop OS`
+                        ? `${laptopCatalog.length} Global Laptops · Unlocks Desktop OS`
                         : `${filteredPhones.length} Real-Life Smartphones Available`}
                     </p>
                   </div>
@@ -6822,121 +6869,307 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   </button>
                 </div>
 
-                {deviceStoreTab === 'laptops' ? (
-                  <div className="space-y-2.5">
-                    <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-[10px] text-emerald-200 flex items-center justify-between">
-                      <span>💻 Purchase any laptop to unlock Laptop OS (Code Studio &amp; Lv.7 Cyber Defense) in the map HUD!</span>
-                    </div>
+                {deviceStoreTab === 'laptops' ? (() => {
+                  const ownedCount = userProfile?.ownedLaptops?.length || 0;
+                  const filteredLaptops = laptopCatalog.filter((lap) => {
+                    const matchBrand = laptopBrandFilter === 'All' || lap.brand === laptopBrandFilter;
+                    const matchTier = laptopTierFilter === 'All' || lap.tier === laptopTierFilter;
+                    const q = laptopSearchQuery.trim().toLowerCase();
+                    const matchQ =
+                      !q ||
+                      lap.name.toLowerCase().includes(q) ||
+                      lap.brand.toLowerCase().includes(q) ||
+                      lap.cpu.toLowerCase().includes(q) ||
+                      lap.gpu.toLowerCase().includes(q) ||
+                      lap.ram.toLowerCase().includes(q);
+                    return matchBrand && matchTier && matchQ;
+                  });
 
-                    {laptopCatalog.length === 0 ? (
-                      <div className="p-5 rounded-2xl bg-zinc-950/80 border border-zinc-800 text-center text-xs text-zinc-400">
-                        Sign in online to load live Computer Village Laptop inventory.
+                  const handlePurchaseLaptop = async (lap: LaptopCatalogItem) => {
+                    const isCanada = activeStateKey === 'canada';
+                    const priceNGN = Number(lap.priceNGN || 0);
+                    const priceCAD = Number(lap.priceCAD || 0);
+                    setLaptopBusy(true);
+                    try {
+                      const headers = await getAuthBearerHeaders();
+                      const resp = await fetch('/api/laptops/buy', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({
+                          laptopId: lap.id,
+                          currency: isCanada ? 'CAD' : 'NGN',
+                          requestId: createRequestId('lap'),
+                        }),
+                      });
+                      const data = await resp.json();
+                      if (resp.ok && data.success && data.account) {
+                        if (userProfile) {
+                          persistProfileUpdate({
+                            ...userProfile,
+                            ngnKobo: data.account.ngnKobo ?? userProfile.ngnKobo,
+                            cadCents: data.account.cadCents ?? userProfile.cadCents,
+                            cashNaira: 0,
+                            bankNaira: data.account.bankNaira ?? userProfile.bankNaira,
+                            bankCAD: data.account.bankCAD ?? userProfile.bankCAD,
+                            ownedLaptops: data.account.ownedLaptops ?? userProfile.ownedLaptops,
+                            activeLaptopId: data.account.activeLaptopId ?? lap.id,
+                            receipts: data.account.receipts ?? userProfile.receipts,
+                          });
+                        }
+                        setSelectedLaptopSpec(null);
+                        onShowToast(`Purchased ${lap.name}! Open Laptop OS from dock or below.`);
+                        triggerSound?.('success');
+                        return;
+                      }
+                      if (resp.status >= 400 && resp.status < 500 && data?.error) {
+                        onShowToast(data.error);
+                        triggerSound?.('alert');
+                        return;
+                      }
+                      // Fallback unified wallet debit if server unavailable
+                      const nextOwned = [...new Set([...(userProfile?.ownedLaptops || []), lap.id])];
+                      if (isCanada) {
+                        if (getEffectiveCAD() < priceCAD) {
+                          onShowToast(`Insufficient CAD funds! Requires $${priceCAD.toLocaleString()} CAD.`);
+                          triggerSound?.('alert');
+                          return;
+                        }
+                        debitCADProfile(priceCAD, { ownedLaptops: nextOwned, activeLaptopId: lap.id });
+                      } else {
+                        if (parseMinorString(userProfile?.ngnKobo, moneyNGN) < majorToMinor(priceNGN)) {
+                          onShowToast(`Insufficient funds! Requires ${formatNaira(priceNGN)}.`);
+                          triggerSound?.('alert');
+                          return;
+                        }
+                        debitNGNProfile(priceNGN, { ownedLaptops: nextOwned, activeLaptopId: lap.id });
+                      }
+                      setSelectedLaptopSpec(null);
+                      onShowToast(`Purchased ${lap.name}! Laptop OS unlocked.`);
+                      triggerSound?.('success');
+                    } catch {
+                      onShowToast('Could not complete laptop purchase. Please retry.');
+                      triggerSound?.('alert');
+                    } finally {
+                      setLaptopBusy(false);
+                    }
+                  };
+
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-[10px] text-emerald-200 flex items-center justify-between gap-2">
+                        <span>{laptopCatalog.length} Global Laptops · Buy any model to unlock Laptop OS</span>
+                        {ownedCount > 0 && onOpenLaptopOS && (
+                          <button
+                            type="button"
+                            onClick={onOpenLaptopOS}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-black text-[10px] shrink-0 cursor-pointer"
+                          >
+                            Launch Laptop OS
+                          </button>
+                        )}
                       </div>
-                    ) : (
-                      laptopCatalog.map((lap: any) => {
-                        const isCanada = activeStateKey === 'canada';
-                        const isOwned = (userProfile?.ownedLaptops || []).includes(lap.id);
-                        const priceDisplay = isCanada
-                          ? `$${Number(lap.priceCAD || 0).toLocaleString()} CAD`
-                          : formatNaira(Number(lap.priceNGN || 0));
 
-                        return (
-                          <div key={lap.id} className="p-3 rounded-2xl bg-zinc-950/90 border border-zinc-800 space-y-2">
-                            <div className="flex items-start justify-between gap-2">
+                      {/* Laptop Search Bar */}
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={laptopSearchQuery}
+                          onChange={(e) => setLaptopSearchQuery(e.target.value)}
+                          placeholder="Search MacBook, ThinkPad, XPS, ROG, RTX, M4..."
+                          className="w-full bg-zinc-950/90 border border-zinc-800 rounded-xl pl-8 pr-7 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+                        />
+                        {laptopSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setLaptopSearchQuery('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Brand Filter */}
+                      <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                        {['All', 'Apple', 'HP', 'Dell', 'Lenovo', 'ASUS', 'Acer', 'MSI', 'Samsung', 'Microsoft'].map((b) => (
+                          <button
+                            key={b}
+                            type="button"
+                            onClick={() => setLaptopBrandFilter(b)}
+                            className={`px-2.5 py-1 rounded-xl text-[10px] font-bold transition-all whitespace-nowrap cursor-pointer ${
+                              laptopBrandFilter === b
+                                ? 'bg-emerald-500 text-black font-black shadow-md'
+                                : 'bg-zinc-900/80 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {b}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Tier Filter */}
+                      <div className="flex gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 text-[10px] font-bold">
+                        {['All', 'Entry', 'Creator', 'Executive', 'Workstation'].map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setLaptopTierFilter(t)}
+                            className={`flex-1 py-1 rounded-lg cursor-pointer ${
+                              laptopTierFilter === t ? 'bg-zinc-800 text-white font-black' : 'text-zinc-500 hover:text-zinc-300'
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Spec Modal */}
+                      {selectedLaptopSpec && (
+                        <div className="p-3.5 rounded-2xl bg-zinc-950 border border-emerald-500/50 space-y-2.5 shadow-2xl">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <LaptopBrandArt brand={selectedLaptopSpec.brand} color={selectedLaptopSpec.color} />
                               <div>
-                                <div className="text-xs font-black text-white flex items-center gap-1.5">
-                                  <span>{lap.name}</span>
-                                  <span className="px-1.5 py-0.2 rounded bg-zinc-900 border border-zinc-700 text-[9px] font-mono text-zinc-300">
-                                    {lap.tier}
-                                  </span>
+                                <div className="text-xs font-black text-white">{selectedLaptopSpec.name}</div>
+                                <div className="text-[10px] font-mono text-emerald-300">
+                                  {selectedLaptopSpec.brand} · {selectedLaptopSpec.tier} Class
                                 </div>
-                                <div className="text-[10px] text-zinc-400 font-mono">
-                                  {lap.brand} · {lap.cpu} · {lap.ram} · {lap.storage}
-                                </div>
-                                <div className="text-[10px] text-zinc-400">{lap.display}</div>
                               </div>
-                              {isOwned && (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold shrink-0">
-                                  Owned
-                                </span>
-                              )}
                             </div>
-
-                            <p className="text-[10px] text-zinc-400 leading-relaxed">{lap.desc}</p>
-
-                            <div className="flex items-center justify-between pt-1.5 border-t border-zinc-900">
-                              <span className="text-xs font-mono font-bold text-emerald-400">{priceDisplay}</span>
-                              {!isOwned ? (
-                                <button
-                                  type="button"
-                                  disabled={laptopBusy}
-                                  onClick={async () => {
-                                    setLaptopBusy(true);
-                                    try {
-                                      const headers = await getAuthBearerHeaders();
-                                      const resp = await fetch('/api/laptops/buy', {
-                                        method: 'POST',
-                                        headers,
-                                        body: JSON.stringify({
-                                          laptopId: lap.id,
-                                          currency: isCanada ? 'CAD' : 'NGN',
-                                          requestId: createRequestId('lap'),
-                                        }),
-                                      });
-                                      const data = await resp.json();
-                                      if (!resp.ok || !data.success) {
-                                        onShowToast(data.error || 'Could not purchase laptop.');
-                                        triggerSound?.('alert');
-                                        return;
-                                      }
-                                      if (userProfile && data.account) {
-                                        persistProfileUpdate({
-                                          ...userProfile,
-                                          ngnKobo: data.account.ngnKobo ?? userProfile.ngnKobo,
-                                          cadCents: data.account.cadCents ?? userProfile.cadCents,
-                                          cashNaira: 0,
-                                          bankNaira: data.account.bankNaira ?? userProfile.bankNaira,
-                                          bankCAD: data.account.bankCAD ?? userProfile.bankCAD,
-                                          ownedLaptops: data.account.ownedLaptops ?? userProfile.ownedLaptops,
-                                          activeLaptopId: data.account.activeLaptopId ?? lap.id,
-                                          receipts: data.account.receipts ?? userProfile.receipts,
-                                        });
-                                      }
-                                      onShowToast(`💻 Purchased ${lap.name}! Open Laptop OS from the bottom dock!`);
-                                      triggerSound?.('success');
-                                    } catch {
-                                      onShowToast('Network error purchasing laptop.');
-                                      triggerSound?.('alert');
-                                    } finally {
-                                      setLaptopBusy(false);
-                                    }
-                                  }}
-                                  className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-50"
-                                >
-                                  Buy Laptop
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (userProfile) {
-                                      persistProfileUpdate({ ...userProfile, activeLaptopId: lap.id });
-                                      onShowToast(`💻 Set ${lap.name} as active workstation!`);
-                                      triggerSound?.('coin');
-                                    }
-                                  }}
-                                  className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-xs cursor-pointer"
-                                >
-                                  {userProfile?.activeLaptopId === lap.id ? 'Active Device' : 'Set Active'}
-                                </button>
-                              )}
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedLaptopSpec(null)}
+                              className="p-1 rounded-lg bg-zinc-900 text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                        );
-                      })
-                    )}
-                  </div>
-                ) : (
+                          <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono bg-black/50 p-2.5 rounded-xl border border-zinc-800">
+                            <div><span className="text-zinc-500">CPU:</span> <span className="text-zinc-200">{selectedLaptopSpec.cpu}</span></div>
+                            <div><span className="text-zinc-500">RAM:</span> <span className="text-zinc-200">{selectedLaptopSpec.ram}</span></div>
+                            <div><span className="text-zinc-500">GPU:</span> <span className="text-zinc-200">{selectedLaptopSpec.gpu}</span></div>
+                            <div><span className="text-zinc-500">SSD:</span> <span className="text-zinc-200">{selectedLaptopSpec.storage}</span></div>
+                            <div className="col-span-2"><span className="text-zinc-500">Display:</span> <span className="text-zinc-200">{selectedLaptopSpec.display}</span></div>
+                          </div>
+                          <p className="text-[10px] text-zinc-400">{selectedLaptopSpec.desc}</p>
+                          <div className="flex items-center justify-between pt-1">
+                            <span className="text-xs font-mono font-black text-emerald-400">
+                              {activeStateKey === 'canada'
+                                ? `$${selectedLaptopSpec.priceCAD.toLocaleString()} CAD`
+                                : formatNaira(selectedLaptopSpec.priceNGN)}
+                            </span>
+                            {(userProfile?.ownedLaptops || []).includes(selectedLaptopSpec.id) ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenLaptopOS?.()}
+                                className="px-3 py-1.5 rounded-xl bg-emerald-500 text-black font-black text-xs cursor-pointer"
+                              >
+                                Launch Laptop OS
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={laptopBusy}
+                                onClick={() => handlePurchaseLaptop(selectedLaptopSpec)}
+                                className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-50"
+                              >
+                                Confirm Purchase
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="text-[10px] font-mono text-zinc-400 px-1">
+                        Showing {filteredLaptops.length} of {laptopCatalog.length} laptops
+                      </div>
+
+                      {filteredLaptops.length === 0 ? (
+                        <div className="p-5 rounded-2xl bg-zinc-950/80 border border-zinc-800 text-center text-xs text-zinc-400">
+                          No laptops match "{laptopSearchQuery}".
+                        </div>
+                      ) : (
+                        filteredLaptops.map((lap) => {
+                          const isCanada = activeStateKey === 'canada';
+                          const isOwned = (userProfile?.ownedLaptops || []).includes(lap.id);
+                          const isActive = userProfile?.activeLaptopId === lap.id;
+                          const priceDisplay = isCanada
+                            ? `$${Number(lap.priceCAD || 0).toLocaleString()} CAD`
+                            : formatNaira(Number(lap.priceNGN || 0));
+
+                          return (
+                            <div key={lap.id} className="p-3 rounded-2xl bg-zinc-950/90 border border-zinc-800 space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-start gap-2.5 min-w-0">
+                                  <LaptopBrandArt brand={lap.brand} color={lap.color} />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-black text-white flex flex-wrap items-center gap-1.5">
+                                      <span>{lap.name}</span>
+                                      <span className="px-1.5 py-0.2 rounded bg-zinc-900 border border-zinc-700 text-[9px] font-mono text-zinc-300">
+                                        {lap.tier}
+                                      </span>
+                                    </div>
+                                    <div className="text-[10px] text-zinc-400 font-mono truncate">
+                                      {lap.brand} · {lap.cpu} · {lap.ram}
+                                    </div>
+                                    <div className="text-[10px] text-zinc-400 truncate">
+                                      {lap.gpu} · {lap.storage} · {lap.display}
+                                    </div>
+                                  </div>
+                                </div>
+                                {isOwned && (
+                                  <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold shrink-0">
+                                    {isActive ? 'Active' : 'Owned'}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-900">
+                                <span className="text-xs font-mono font-bold text-emerald-400">{priceDisplay}</span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedLaptopSpec(lap)}
+                                    className="px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-bold text-[10px] cursor-pointer"
+                                  >
+                                    Specs
+                                  </button>
+                                  {!isOwned ? (
+                                    <button
+                                      type="button"
+                                      disabled={laptopBusy}
+                                      onClick={() => handlePurchaseLaptop(lap)}
+                                      className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-50"
+                                    >
+                                      Buy Laptop
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isActive && onOpenLaptopOS) {
+                                          onOpenLaptopOS();
+                                        } else if (userProfile) {
+                                          persistProfileUpdate({ ...userProfile, activeLaptopId: lap.id });
+                                          onShowToast(`Set ${lap.name} as active workstation!`);
+                                          triggerSound?.('coin');
+                                        }
+                                      }}
+                                      className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-xs cursor-pointer"
+                                    >
+                                      {isActive ? 'Open OS' : 'Set Active'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  );
+                })() : (
                   <>
                     {/* Instant Search Bar */}
                     <div className="relative">
@@ -7262,365 +7495,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
             )}
 
             {/* =============================================================
-                12. MESSAGES APP ("MY AI" + USERNAME SEARCH)
-                ============================================================= */}
-            {currentApp === 'messenger' && (
-              <div className="flex flex-col h-[520px] bg-zinc-950/95 border border-zinc-800 rounded-3xl overflow-hidden shadow-2xl">
-                {/* Header Switcher */}
-                <div className="p-3 bg-zinc-900 border-b border-zinc-800 flex items-center justify-between">
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveChatTab('my_ai')}
-                      className={`px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                        activeChatTab === 'my_ai' ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-black' : 'bg-zinc-800 text-zinc-300'
-                      }`}
-                    >
-                      <Bot className="w-3.5 h-3.5" />
-                      <span>My AI</span>
-                    </button>
-                    {activeDmUser && (
-                      <button
-                        type="button"
-                        onClick={() => setActiveChatTab('dm')}
-                        className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer ${
-                          activeChatTab === 'dm' ? 'bg-emerald-500 text-black font-black' : 'bg-zinc-800 text-zinc-300'
-                        }`}
-                      >
-                        @{activeDmUser}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Username Search Bar (Online game citizen search) */}
-                <div className="p-2.5 border-b border-zinc-800/80 bg-zinc-900/60 relative">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-zinc-400" />
-                    <input
-                      type="text"
-                      placeholder="Search username to message..."
-                      value={usernameSearchQuery}
-                      onChange={(e) => setUsernameSearchQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && usernameSearchQuery.trim()) {
-                          setActiveDmUser(usernameSearchQuery.trim().replace(/^@/, ''));
-                          setActiveChatTab('dm');
-                          setUsernameSearchQuery('');
-                        }
-                      }}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-8 pr-16 py-1.5 text-xs text-white"
-                    />
-                    {usernameSearchQuery.trim() && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveDmUser(usernameSearchQuery.trim().replace(/^@/, ''));
-                          setActiveChatTab('dm');
-                          setUsernameSearchQuery('');
-                        }}
-                        className="absolute right-1.5 top-1 px-2.5 py-1 bg-emerald-500 text-black font-bold text-[10px] rounded-lg cursor-pointer"
-                      >
-                        Chat
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Real-time search dropdown */}
-                  {usernameSearchQuery.trim() && (
-                    <div className="absolute left-2.5 right-2.5 top-12 z-30 bg-zinc-950 border border-zinc-800 rounded-2xl shadow-2xl p-2 max-h-44 overflow-y-auto space-y-1">
-                      {matchingMsgUsers.length > 0 ? (
-                        matchingMsgUsers.map((user) => (
-                          <div
-                            key={user.username}
-                            onClick={() => {
-                              setActiveDmUser(user.username);
-                              setActiveChatTab('dm');
-                              setUsernameSearchQuery('');
-                            }}
-                            className="p-2 rounded-xl hover:bg-zinc-900 flex items-center justify-between cursor-pointer transition-colors"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm">{typeof user.avatar === 'string' ? user.avatar : '🇳🇬'}</span>
-                              <div className="text-left">
-                                <div className="text-xs font-bold text-white">{user.firstName} {user.lastName}</div>
-                                <div className="text-[10px] text-emerald-400 font-mono">@{user.username}</div>
-                              </div>
-                            </div>
-                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">Chat</span>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="py-2.5 text-center text-[10px] text-zinc-400">
-                          No available user matching "@{usernameSearchQuery.trim().replace(/^@/, '')}"
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Chat Message Stream */}
-                <div className="flex-1 p-3 overflow-y-auto space-y-2.5 scrollbar-none">
-                  {activeChatTab === 'my_ai' ? (
-                    <>
-                      {aiChatHistory.map((msg, i) => (
-                        <div
-                          key={i}
-                          className={`flex flex-col ${msg.sender === 'me' ? 'items-end' : 'items-start'}`}
-                        >
-                          <div
-                            className={`max-w-[85%] p-3 rounded-2xl text-xs leading-relaxed ${
-                              msg.sender === 'me'
-                                ? 'bg-emerald-600 text-white rounded-br-none shadow-md'
-                                : 'bg-zinc-850 text-zinc-100 rounded-bl-none border border-zinc-700/80 shadow-md'
-                            }`}
-                          >
-                            {msg.sender === 'ai' && (
-                              <div className="flex items-center gap-1 text-[10px] text-amber-300 font-bold mb-1">
-                                <Bot className="w-3 h-3" />
-                                <span>My AI</span>
-                              </div>
-                            )}
-                            {msg.text}
-                          </div>
-                          <span className="text-[9px] text-zinc-500 mt-0.5">{msg.time}</span>
-                        </div>
-                      ))}
-                      {isAiLoading && (
-                        <div className="flex items-center gap-2 p-2 text-xs text-emerald-400">
-                          <Bot className="w-4 h-4 animate-spin" />
-                          <span>My AI is typing...</span>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      {(dmThreads[activeDmUser] || []).map((msg, i) => (
-                        <div
-                          key={i}
-                          className={`flex flex-col ${msg.sender === 'me' ? 'items-end' : 'items-start'}`}
-                        >
-                          <div
-                            className={`max-w-[80%] p-2.5 rounded-2xl text-xs ${
-                              msg.sender === 'me'
-                                ? 'bg-emerald-600 text-white rounded-br-none'
-                                : 'bg-zinc-850 text-zinc-100 rounded-bl-none border border-zinc-700'
-                            }`}
-                          >
-                            {msg.text}
-                          </div>
-                          <span className="text-[9px] text-zinc-500 mt-0.5">{msg.time}</span>
-                        </div>
-                      ))}
-                      {(!dmThreads[activeDmUser] || dmThreads[activeDmUser].length === 0) && (
-                        <div className="text-center py-8 text-xs text-zinc-500">
-                          No messages yet with @{activeDmUser}. Send a message to start chatting!
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-
-                {/* Input Bar */}
-                <div className="p-2 border-t border-zinc-800 flex gap-1.5 bg-zinc-950">
-                  <input
-                    type="text"
-                    placeholder={activeChatTab === 'my_ai' ? "Ask My AI anything..." : `Message @${activeDmUser}...`}
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        if (activeChatTab === 'my_ai') handleSendAiMessage();
-                        else handleSendDmMessage();
-                      }
-                    }}
-                    className="flex-1 bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (activeChatTab === 'my_ai') handleSendAiMessage();
-                      else handleSendDmMessage();
-                    }}
-                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500 text-black font-black text-xs cursor-pointer shadow-md"
-                  >
-                    Send
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* =============================================================
-                13. PHONE CALL APP (USERNAME SEARCH + WORKING MIC WAVEFORM)
-                ============================================================= */}
-            {currentApp === 'call' && (
-              <div className="space-y-4">
-                {activeCallUser ? (
-                  /* ACTIVE LIVE VOICE CALL VIEW */
-                  <div className="bg-zinc-950 border border-zinc-800 rounded-3xl p-6 text-center space-y-6 shadow-2xl">
-                    <div className="w-20 h-20 rounded-full bg-gradient-to-br from-emerald-500 to-teal-700 mx-auto flex items-center justify-center text-3xl shadow-lg ring-4 ring-emerald-500/20">
-                      👤
-                    </div>
-                    <div>
-                      <h3 className="text-base font-black text-white">@{activeCallUser}</h3>
-                      <div className="text-xs text-emerald-400 font-mono mt-1 font-bold">
-                        Call Connected · {String(Math.floor(callDurationSecs / 60)).padStart(2, '0')}:
-                        {String(callDurationSecs % 60).padStart(2, '0')}
-                      </div>
-                      <div className="text-[10px] text-zinc-400 mt-1">Live Audio Channel · Working Mic Active</div>
-                    </div>
-
-                    {/* LIVE MICROPHONE AUDIO VISUALIZER BARS */}
-                    <div className="flex items-center justify-center gap-1.5 h-12 bg-zinc-900/80 rounded-2xl p-2 border border-zinc-800">
-                      {[15, 35, 65, 90, 100, 75, 45, 80, 50, 30].map((baseHeight, i) => {
-                        const dynamicHeight = Math.max(
-                          6,
-                          Math.min(40, isMicMuted ? 6 : Math.round((baseHeight * micAudioVolume) / 100) + 6)
-                        );
-                        return (
-                          <div
-                            key={i}
-                            style={{ height: `${dynamicHeight}px` }}
-                            className={`w-1.5 rounded-full transition-all duration-75 ${
-                              isMicMuted ? 'bg-zinc-700' : 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]'
-                            }`}
-                          />
-                        );
-                      })}
-                    </div>
-
-                    {micErrorMsg && (
-                      <div className="text-[10px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded-xl p-2">
-                        {micErrorMsg}
-                      </div>
-                    )}
-
-                    {/* CALL ACTIONS (MUTE & HANG UP) */}
-                    <div className="flex justify-center items-center gap-6">
-                      <button
-                        type="button"
-                        onClick={toggleMicMute}
-                        className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-all ${
-                          isMicMuted ? 'bg-amber-500 text-black' : 'bg-zinc-800 text-white hover:bg-zinc-700'
-                        }`}
-                        title={isMicMuted ? 'Unmute Mic' : 'Mute Mic'}
-                      >
-                        {isMicMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={endVoiceCall}
-                        className="w-14 h-14 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center cursor-pointer shadow-lg shadow-rose-950/80 active:scale-95"
-                        title="End Call"
-                      >
-                        <Phone className="w-6 h-6 rotate-135" />
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  /* SEARCH USERNAME TO CALL */
-                  <div className="space-y-4">
-                    <div className="bg-emerald-950/80 border border-emerald-500/40 rounded-2xl p-4 text-center space-y-1">
-                      <Phone className="w-6 h-6 text-emerald-400 mx-auto" />
-                      <h3 className="text-xs font-black text-white">Live Voice Call</h3>
-                      <p className="text-[10px] text-zinc-400">Search any citizen username to speak with working mic audio</p>
-                    </div>
-
-                    <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-4 space-y-3">
-                      <span className="text-xs font-bold text-white block">Search Citizen Username</span>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          placeholder="e.g. chiboy_52, nepo_chief, lagos_hustler..."
-                          value={callUsernameSearch}
-                          onChange={(e) => setCallUsernameSearch(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && callUsernameSearch.trim()) {
-                              startVoiceCall(callUsernameSearch.trim().replace(/^@/, ''));
-                            }
-                          }}
-                          className="flex-1 bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (callUsernameSearch.trim()) {
-                              startVoiceCall(callUsernameSearch.trim().replace(/^@/, ''));
-                            }
-                          }}
-                          className="px-4 py-2 bg-emerald-500 text-black font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-md"
-                        >
-                          <Phone className="w-3.5 h-3.5 fill-black" />
-                          <span>Call</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      {callUsernameSearch.trim() ? (
-                        matchingCallUsers.length > 0 ? (
-                          <>
-                            <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                              Registered Citizens ({matchingCallUsers.length})
-                            </span>
-                            {matchingCallUsers.map((user) => (
-                              <div
-                                key={user.username}
-                                className="p-3 rounded-2xl bg-zinc-950/80 border border-emerald-500/30 flex items-center justify-between"
-                              >
-                                <div className="flex items-center gap-2.5">
-                                  <span className="text-xl">{typeof user.avatar === 'string' ? user.avatar : '🇳🇬'}</span>
-                                  <div>
-                                    <span className="text-xs font-bold text-white block">
-                                      {user.firstName} {user.lastName}
-                                    </span>
-                                    <span className="text-[10px] text-emerald-400 font-mono">
-                                      @{user.username}
-                                    </span>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => startVoiceCall(user.username)}
-                                  className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer shadow flex items-center gap-1.5"
-                                >
-                                  <Phone className="w-3.5 h-3.5 fill-black" />
-                                  <span>Call</span>
-                                </button>
-                              </div>
-                            ))}
-                          </>
-                        ) : (
-                          <div className="p-5 rounded-2xl bg-zinc-950/90 border border-zinc-800 text-center space-y-2">
-                            <div className="w-10 h-10 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center mx-auto text-zinc-500">
-                              <Users className="w-5 h-5" />
-                            </div>
-                            <div className="text-xs font-bold text-white">No available user</div>
-                            <p className="text-[10px] text-zinc-400">
-                              No citizen found matching "@{callUsernameSearch.trim().replace(/^@/, '')}". Please verify the username.
-                            </p>
-                          </div>
-                        )
-                      ) : (
-                        <div className="p-4 rounded-2xl bg-zinc-950/60 border border-zinc-850 text-center text-xs text-zinc-400 space-y-1">
-                          <p className="font-bold text-white">Citizen Call Directory</p>
-                          <p className="text-[10px] text-zinc-500">
-                            Type a registered citizen's username in the search bar above to verify and call them directly.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* =============================================================
-                14. INTERSTATE TRAVEL (ABC / GIGM / AIRLINES)
-                ============================================================= */}
-            {/* =============================================================
-                14. INTERSTATE TRAVEL (LUXURY COACHES & ROAD TRAVEL ONLY)
+                12. INTERSTATE TRAVEL (LUXURY COACHES & ROAD TRAVEL ONLY)
                 ============================================================= */}
             {currentApp === 'bus' && (
               <div className="space-y-3">
@@ -9413,10 +9288,10 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
             })()}
 
             {/* =============================================================
-                SNAPCHAT APP: SET TO COMING SOON AS REQUESTED
+                NAIJA CHAT APP: SOCIAL MESSAGING, VOICE NOTES, CAMERA & STORIES
                 ============================================================= */}
-            {currentApp === 'snapchat' && (
-              <SnapchatApp
+            {currentApp === 'naijachat' && (
+              <NaijaChatApp
                 userProfile={userProfile}
                 moneyNGN={getEffectiveNGN()}
                 currentStateId={activeStateKey}
@@ -9425,7 +9300,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 onClose={() => setCurrentApp('home')}
                 triggerSound={triggerSound}
                 onShowToast={onShowToast}
-                onUnreadCountChange={setSnapUnreadCount}
+                onUnreadCountChange={setNaijaChatUnreadCount}
               />
             )}
 
@@ -9462,6 +9337,9 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
               <NaijaRideApp
                 userProfile={userProfile}
                 currentStateId={activeStateKey}
+                currentLocationLabel={currentLocationLabel}
+                trafficLabel={trafficLabel}
+                trafficMultiplier={trafficMultiplier}
                 onUpdateProfile={persistProfileUpdate}
                 onShowToast={onShowToast}
                 triggerSound={triggerSound}
@@ -9770,7 +9648,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
               </h3>
 
               <p className="text-[11px] text-zinc-400 mt-2 font-mono max-w-[240px]">
-                🌐 Registering all citizen accounts, syncing Snapchat registry & unlocking cross-border banking
+                🌐 Registering all citizen accounts, syncing Naija Chat registry &amp; unlocking cross-border banking
               </p>
 
               {/* Progress Bar */}

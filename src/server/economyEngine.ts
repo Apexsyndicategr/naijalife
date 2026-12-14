@@ -395,6 +395,7 @@ export class EconomyEngine {
     amountMinor: bigint;
     note?: string;
     requestId?: string;
+    txId?: string;
     simulatePostDebitFailure?: boolean;
   }): {
     success: boolean;
@@ -473,7 +474,10 @@ export class EconomyEngine {
         recipientAcc.ngnKobo = addMinorUnits(recipientAcc.ngnKobo, params.amountMinor);
       }
 
-      const txId = `NLTX_${Date.now()}_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const txId =
+        typeof params.txId === 'string' && params.txId.trim().length > 0
+          ? params.txId.trim()
+          : `NLTX_${Date.now()}_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
       const nowStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
       const majorNum = minorToMajorNumber(params.amountMinor);
       const formattedDisplay = formatCompactCurrencyFromMinor(params.amountMinor, params.currency);

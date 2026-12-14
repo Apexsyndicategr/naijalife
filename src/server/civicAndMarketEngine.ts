@@ -10,33 +10,18 @@ import { majorToMinor, minorToMajorNumber } from '../utils/bigMoney.ts';
 import { getWatClock, shiftWatDate } from './watTime.ts';
 import { realtimeHub } from './realtimeHub.ts';
 
+import {
+  SIM_MARKET_ASSETS,
+  SimAssetQuote,
+  getSimulatedQuotePrice,
+  getSimulatedPriceSeries,
+} from '../data/simMarketCatalog.ts';
+
 // =========================================================================
 // 1. SIMULATED MARKET & FOREX TRADING SIMULATOR (NGN & CAD)
 // =========================================================================
-export interface SimAssetQuote {
-  symbol: string;
-  name: string;
-  market: 'NGX' | 'TSX' | 'FX';
-  currency: 'NGN' | 'CAD';
-  basePrice: number;
-  volatility: number;
-  desc: string;
-}
-
-export const SIM_MARKET_ASSETS: SimAssetQuote[] = [
-  { symbol: 'DANGCEM', name: 'Dangote Cement PLC', market: 'NGX', currency: 'NGN', basePrice: 485.0, volatility: 0.032, desc: 'Simulated NGX Industrial Materials equity.' },
-  { symbol: 'MTNN', name: 'MTN Nigeria Telecom', market: 'NGX', currency: 'NGN', basePrice: 238.5, volatility: 0.038, desc: 'Simulated NGX Telecommunications blue-chip.' },
-  { symbol: 'GTCO', name: 'Guaranty Trust HoldCo', market: 'NGX', currency: 'NGN', basePrice: 61.2, volatility: 0.042, desc: 'Simulated NGX tier-1 banking stock.' },
-  { symbol: 'SEPLAT', name: 'Seplat Energy PLC', market: 'NGX', currency: 'NGN', basePrice: 3920.0, volatility: 0.045, desc: 'Simulated NGX upstream oil & gas equity.' },
-  { symbol: 'ZENITH', name: 'Zenith Bank PLC', market: 'NGX', currency: 'NGN', basePrice: 46.8, volatility: 0.036, desc: 'Simulated NGX commercial banking stock.' },
-  { symbol: 'RY.TO', name: 'Royal Bank of Canada', market: 'TSX', currency: 'CAD', basePrice: 174.5, volatility: 0.024, desc: 'Simulated TSX financial services leader.' },
-  { symbol: 'SHOP.TO', name: 'Shopify Canada Inc.', market: 'TSX', currency: 'CAD', basePrice: 142.8, volatility: 0.055, desc: 'Simulated TSX e-commerce technology equity.' },
-  { symbol: 'ENB.TO', name: 'Enbridge Pipelines', market: 'TSX', currency: 'CAD', basePrice: 59.4, volatility: 0.022, desc: 'Simulated TSX energy infrastructure equity.' },
-  { symbol: 'XIU.TO', name: 'S&P/TSX 60 Index ETF', market: 'TSX', currency: 'CAD', basePrice: 38.9, volatility: 0.018, desc: 'Simulated broad Canadian index fund.' },
-  { symbol: 'USD/NGN', name: 'FX Simulator: USD/NGN', market: 'FX', currency: 'NGN', basePrice: 1485.0, volatility: 0.028, desc: 'Simulated FX practice pair quoted in Naira.' },
-  { symbol: 'GBP/NGN', name: 'FX Simulator: GBP/NGN', market: 'FX', currency: 'NGN', basePrice: 1890.0, volatility: 0.03, desc: 'Simulated FX practice pair quoted in Naira.' },
-  { symbol: 'USD/CAD', name: 'FX Simulator: USD/CAD', market: 'FX', currency: 'CAD', basePrice: 1.38, volatility: 0.015, desc: 'Simulated FX practice pair quoted in CAD.' },
-];
+export { SIM_MARKET_ASSETS, getSimulatedQuotePrice, getSimulatedPriceSeries };
+export type { SimAssetQuote };
 
 export interface MarketHolding {
   symbol: string;
@@ -114,6 +99,11 @@ export interface SportsFixture {
   league: string;
   homeTeam: string;
   awayTeam: string;
+  venue?: string;
+  homeForm?: string;
+  awayForm?: string;
+  homeGoalAvg?: string;
+  awayGoalAvg?: string;
   kickoffLabel: string;
   watMatchDate: string; // YYYY-MM-DD (Africa/Lagos)
   status: 'UPCOMING' | 'SETTLED';
@@ -151,30 +141,6 @@ function deterministicHash(seed: string): number {
     h = Math.imul(h, 16777619);
   }
   return Math.abs(h);
-}
-
-export function getSimulatedQuotePrice(asset: SimAssetQuote, bucketMs: number = Math.floor(Date.now() / 60000)): number {
-  let factor = 1;
-  for (let i = 4; i >= 0; i--) {
-    const h = deterministicHash(`${asset.symbol}_${bucketMs - i}`);
-    const pct = ((h % 1000) / 1000 - 0.495) * 2 * asset.volatility * 0.45;
-    factor *= 1 + pct;
-  }
-  const price = asset.basePrice * factor;
-  return asset.symbol === 'USD/CAD' ? Number(price.toFixed(4)) : Number(price.toFixed(2));
-}
-
-export function getSimulatedPriceSeries(asset: SimAssetQuote, points = 16): Array<{ t: string; price: number }> {
-  const nowBucket = Math.floor(Date.now() / 60000);
-  const out: Array<{ t: string; price: number }> = [];
-  for (let i = points - 1; i >= 0; i--) {
-    const b = nowBucket - i;
-    out.push({
-      t: i === 0 ? 'Now' : `-${i}m`,
-      price: getSimulatedQuotePrice(asset, b),
-    });
-  }
-  return out;
 }
 
 export class CivicAndMarketEngine {
@@ -611,11 +577,12 @@ export class CivicAndMarketEngine {
     if (hasToday) return;
 
     const pairs = [
-      { league: 'NPFL Premier', home: 'Enyimba FC', away: 'Kano Pillars', time: '4:00 PM WAT' },
-      { league: 'NPFL Premier', home: 'Remo Stars', away: 'Shooting Stars (3SC)', time: '5:30 PM WAT' },
-      { league: 'English Premier League', home: 'Arsenal', away: 'Chelsea', time: '6:30 PM WAT' },
-      { league: 'UEFA Champions League', home: 'Real Madrid', away: 'Bayern Munich', time: '7:45 PM WAT' },
-      { league: 'Canadian MLS', home: 'Toronto FC', away: 'CF Montreal', time: '7:30 PM WAT' },
+      { league: 'NPFL Premier', home: 'Enyimba FC', away: 'Kano Pillars', time: '4:00 PM WAT', venue: 'Aba Township Stadium', homeForm: 'W-W-D-W-L', awayForm: 'D-W-L-W-D', homeGoalAvg: '1.8', awayGoalAvg: '1.3' },
+      { league: 'NPFL Premier', home: 'Remo Stars', away: 'Shooting Stars (3SC)', time: '5:30 PM WAT', venue: 'Ikenne Stadium', homeForm: 'W-D-W-W-W', awayForm: 'L-W-D-W-L', homeGoalAvg: '1.9', awayGoalAvg: '1.2' },
+      { league: 'English Premier League', home: 'Arsenal', away: 'Chelsea', time: '6:30 PM WAT', venue: 'Emirates Stadium', homeForm: 'W-W-W-D-W', awayForm: 'W-L-W-D-W', homeGoalAvg: '2.1', awayGoalAvg: '1.6' },
+      { league: 'UEFA Champions League', home: 'Real Madrid', away: 'Bayern Munich', time: '7:45 PM WAT', venue: 'Santiago Bernabeu', homeForm: 'W-D-W-W-W', awayForm: 'W-W-L-W-W', homeGoalAvg: '2.3', awayGoalAvg: '2.1' },
+      { league: 'Canadian MLS', home: 'Toronto FC', away: 'CF Montreal', time: '7:30 PM WAT', venue: 'BMO Field, Toronto', homeForm: 'D-W-L-W-W', awayForm: 'L-D-W-L-D', homeGoalAvg: '1.5', awayGoalAvg: '1.2' },
+      { league: 'NPFL Premier', home: 'Rivers United', away: 'Enugu Rangers', time: '4:45 PM WAT', venue: 'Adokiye Amiesimaka', homeForm: 'W-L-W-D-W', awayForm: 'W-W-D-L-W', homeGoalAvg: '1.6', awayGoalAvg: '1.5' },
     ];
     pairs.forEach((p, idx) => {
       this.state.fixtures.unshift({
@@ -623,6 +590,11 @@ export class CivicAndMarketEngine {
         league: p.league,
         homeTeam: p.home,
         awayTeam: p.away,
+        venue: p.venue,
+        homeForm: p.homeForm,
+        awayForm: p.awayForm,
+        homeGoalAvg: p.homeGoalAvg,
+        awayGoalAvg: p.awayGoalAvg,
         kickoffLabel: `${todayStr} · ${p.time}`,
         watMatchDate: todayStr,
         status: 'UPCOMING',

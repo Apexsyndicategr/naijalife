@@ -113,6 +113,7 @@ service cloud.firestore {
           'phoneWallpaper', 'savedNotes', 'academyProgress',
           'activeJobId', 'jobTitle', 'jobLevel', 'jobRank', 'jobShiftsWorked', 'jobWeeklySalaryNGN', 'jobAutoAttend',
           'snapUsername', 'isSnapPlus', 'snapPlusExpiresAt',
+          'naijaChatPlusAutoRenew', 'naijaChatPlusCancelled', 'naijaChatPlusNextBillingAt',
           'ownedLaptops', 'activeLaptopId', 'codingXp', 'codingLevel', 'completedCodingChallenges', 'completedCyberMissions',
           'predictionPoints', 'familyId',
           'createdAt', 'updatedAt'
@@ -153,7 +154,10 @@ service cloud.firestore {
         && (!('snapUsername' in data) || (data.snapUsername is string && data.snapUsername.size() <= 32))
         && (!('isSnapPlus' in data) || data.isSnapPlus is bool)
         && (!('snapPlusExpiresAt' in data) || (data.snapPlusExpiresAt is number && data.snapPlusExpiresAt >= 0))
-        && (!('ownedLaptops' in data) || (data.ownedLaptops is list && data.ownedLaptops.size() <= 50 && (data.ownedLaptops.size() == 0 || data.ownedLaptops[0] is string)))
+        && (!('naijaChatPlusAutoRenew' in data) || data.naijaChatPlusAutoRenew is bool)
+        && (!('naijaChatPlusCancelled' in data) || data.naijaChatPlusCancelled is bool)
+        && (!('naijaChatPlusNextBillingAt' in data) || (data.naijaChatPlusNextBillingAt is number && data.naijaChatPlusNextBillingAt >= 0))
+        && (!('ownedLaptops' in data) || (data.ownedLaptops is list && data.ownedLaptops.size() <= 100 && (data.ownedLaptops.size() == 0 || data.ownedLaptops[0] is string)))
         && (!('activeLaptopId' in data) || (data.activeLaptopId is string && data.activeLaptopId.size() <= 64))
         && (!('codingXp' in data) || (data.codingXp is number && data.codingXp >= 0))
         && (!('codingLevel' in data) || (data.codingLevel is number && data.codingLevel >= 1))
@@ -174,6 +178,24 @@ service cloud.firestore {
         && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128
         && data.saveData is map
         && data.updatedAt is timestamp;
+    }
+
+    function isValidTransferInbox(data, txId) {
+      return data.keys().hasAll(['txId', 'fromUid', 'fromUsername', 'toUid', 'toUsernameLower', 'currency', 'amountMinor', 'amountMajor', 'status', 'createdAt'])
+        && data.keys().hasOnly(['txId', 'fromUid', 'fromUsername', 'toUid', 'toUsernameLower', 'currency', 'amountMinor', 'amountMajor', 'note', 'referenceNo', 'status', 'createdAt', 'claimedAt'])
+        && isValidId(data.txId) && data.txId == txId
+        && isValidId(data.fromUid)
+        && data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 32
+        && isValidId(data.toUid)
+        && data.toUsernameLower is string && data.toUsernameLower.size() >= 1 && data.toUsernameLower.size() <= 32
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && data.amountMinor is string && data.amountMinor.size() >= 1 && data.amountMinor.size() <= 64 && data.amountMinor.matches('^[0-9]+$')
+        && data.amountMajor is number && data.amountMajor > 0
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 64))
+        && (data.status == 'pending' || data.status == 'claimed')
+        && data.createdAt is timestamp
+        && (!('claimedAt' in data) || data.claimedAt is timestamp);
     }
 
     function isValidOwnerRoleGrant(data, uid) {
@@ -250,12 +272,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Verified Owner suspending or restoring a citizen account
           (
             isOwner()
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'suspensionReason', 'suspendedBy', 'suspendedAt', 'updatedAt'])
           ) ||
-          // Action 2: Verified Apex Syndicate Owner provisioning own role after email verification
           (
             isOwnerIdentity()
             && request.auth.uid == uid
@@ -264,7 +284,6 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'emailVerified', 'lastLoginAt', 'updatedAt'])
             && existsAfter(/databases/$(database)/documents/owner_roles/$(uid))
           ) ||
-          // Action 3: Citizen verifying email & updating login/username (cannot alter role or accountStatus!)
           (
             request.auth.uid == uid
             && existing().accountStatus == 'active'
@@ -368,6 +387,7 @@ service cloud.firestore {
               'phoneWallpaper', 'savedNotes', 'academyProgress',
               'activeJobId', 'jobTitle', 'jobLevel', 'jobRank', 'jobShiftsWorked', 'jobWeeklySalaryNGN', 'jobAutoAttend',
               'snapUsername', 'isSnapPlus', 'snapPlusExpiresAt',
+              'naijaChatPlusAutoRenew', 'naijaChatPlusCancelled', 'naijaChatPlusNextBillingAt',
               'ownedLaptops', 'activeLaptopId', 'codingXp', 'codingLevel', 'completedCodingChallenges', 'completedCyberMissions',
               'predictionPoints', 'familyId', 'updatedAt'
             ])
@@ -408,6 +428,49 @@ service cloud.firestore {
           isOwner() ||
           (request.auth.uid == uid && !exists(/databases/$(database)/documents/owner_roles/$(uid)))
         );
+    }
+
+    // 9b. /transfer_inbox/{txId} — Bilateral Recipient Credit Inbox
+    match /transfer_inbox/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isOwner());
+      allow list: if isSignedIn() && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid || isOwner());
+
+      allow create: if isEmailVerified()
+        && isValidId(txId)
+        && isValidTransferInbox(incoming(), txId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().fromUid == request.auth.uid
+        && incoming().toUid != request.auth.uid
+        && incoming().status == 'pending'
+        && !('claimedAt' in incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().toUid));
+
+      allow update: if isEmailVerified()
+        && isValidId(txId)
+        && isValidTransferInbox(incoming(), txId)
+        && (
+          isOwner() ||
+          (
+            request.auth.uid == existing().toUid
+            && !isSuspendedUser(request.auth.uid)
+            && existing().status == 'pending'
+            && incoming().status == 'claimed'
+            && incoming().txId == existing().txId
+            && incoming().fromUid == existing().fromUid
+            && incoming().fromUsername == existing().fromUsername
+            && incoming().toUid == existing().toUid
+            && incoming().toUsernameLower == existing().toUsernameLower
+            && incoming().currency == existing().currency
+            && incoming().amountMinor == existing().amountMinor
+            && incoming().amountMajor == existing().amountMajor
+            && incoming().createdAt == existing().createdAt
+            && incoming().claimedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt'])
+          )
+        );
+
+      allow delete: if isOwner() && isValidId(txId);
     }
 
     // 10. /owner_roles/{uid} — Verified Apex Syndicate Owner Gate

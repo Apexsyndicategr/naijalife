@@ -98,7 +98,7 @@ import {
   CANADA_CABIN_CLASSES,
 } from '../utils/travelPricing';
 import { formatNaira, formatMoneyInWords, formatNairaFromKobo, formatCadFromCents } from '../utils/formatNaira';
-import { parseMinorString, minorToMajorNumber } from '../utils/bigMoney';
+import { parseMinorString, minorToMajorNumber, subtractMinorUnits, majorToMinor } from '../utils/bigMoney';
 import { LaptopOS } from './LaptopOS';
 import { fetchRealLifeWeather, LiveWeatherData } from '../utils/realWeather';
 import { getStoredUsers } from './AuthPortal';
@@ -573,7 +573,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
       }
       if (destState.id === 'canada') {
         const hasCanadaDoc = (userProfile?.ownedDocuments || []).some(
-          (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'pr_card', 'citizenship'].includes(d.type)
+          (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)
         );
         if (!hasCanadaDoc) {
           onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa / Permit required even for private fleet entry!');
@@ -597,7 +597,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     let aircraftModel = '';
     if (destState.id === 'canada') {
       const hasCanadaDoc = (userProfile?.ownedDocuments || []).some(
-        (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'pr_card', 'citizenship'].includes(d.type)
+        (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)
       );
       if (!hasCanadaDoc) {
         onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, PR Card or Passport required! Open phone to apply in Immigration App.');
@@ -1938,16 +1938,19 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                                 return;
                               }
                               if (onUpdateMoney) onUpdateMoney(-5000000);
-                              if (userProfile) {
-                                if (!Array.isArray(userProfile.receipts)) userProfile.receipts = [];
-                                userProfile.receipts.unshift({
+                              if (userProfile && onUpdateUserProfile) {
+                                const flightReceipt = {
                                   id: `TX_AIR_CAN_${Date.now()}`,
                                   title: 'Transatlantic Flight to Toronto Pearson (YYZ)',
-                                  category: 'flight',
+                                  category: 'flight' as const,
                                   amount: 5000000,
-                                  date: new Date().toLocaleDateString(),
-                                  type: 'debit',
-                                  currency: 'NGN',
+                                  date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+                                  type: 'debit' as const,
+                                  currency: 'NGN' as const,
+                                };
+                                onUpdateUserProfile({
+                                  ...userProfile,
+                                  receipts: [flightReceipt, ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : [])].slice(0, 500),
                                 });
                               }
                               triggerFlightWithSimulation(
@@ -2487,8 +2490,10 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
               triggerSound?.('alert');
               return;
             }
-            if (onUpdateMoney) onUpdateMoney(-item.priceNGN);
             if (userProfile) {
+              const curKobo = parseMinorString(userProfile.ngnKobo, effectiveNGN);
+              const nextKobo = subtractMinorUnits(curKobo, majorToMinor(item.priceNGN));
+              const nextMajor = minorToMajorNumber(nextKobo);
               const homeKey = activeHome?.id || 'player_home';
               const existingLayout = userProfile.houseLayouts?.[homeKey] || {
                 propertyId: homeKey,
@@ -2506,8 +2511,21 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                 z: 0.4 + Math.floor(existingLayout.placedFurniture.length / 4) * 1.4,
                 rotationY: 0,
               };
+              const purchaseReceipt: import('../types/game').BankReceipt = {
+                id: `rcp_furn_${Date.now()}`,
+                title: `Home Furnishings: ${item.name}`,
+                amount: item.priceNGN,
+                date: new Date().toLocaleDateString('en-GB'),
+                type: 'debit',
+                category: 'furniture',
+                currency: 'NGN',
+              };
               const updatedProfile: UserProfile = {
                 ...userProfile,
+                ngnKobo: nextKobo,
+                cashNaira: 0,
+                bankNaira: nextMajor,
+                receipts: [purchaseReceipt, ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : [])].slice(0, 500),
                 furnitureBought: Array.from(new Set([...(userProfile.furnitureBought || []), item.id])),
                 houseLayouts: {
                   ...(userProfile.houseLayouts || {}),
@@ -2518,6 +2536,8 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                 },
               };
               onUpdateUserProfile?.(updatedProfile);
+            } else if (onUpdateMoney) {
+              onUpdateMoney(-item.priceNGN);
             }
             onShowToast(`🎉 Purchased and placed ${item.name} inside your house!`);
             triggerSound?.('success');
@@ -2562,6 +2582,22 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
         onOwnerResetAllProgress={onOwnerResetAllProgress}
         triggerSound={triggerSound}
         currentStateId={currentState.id}
+        currentLocationLabel={(() => {
+          const spot =
+            activeInteriorLocation?.name ||
+            activeStateLocations.find((l) => l.id === highlightedLocationId)?.name ||
+            activeHome?.title ||
+            (currentState.id === 'canada' ? 'Downtown Toronto Core' : `${currentState.name} Central District`);
+          return `${spot} · ${currentState.name}`;
+        })()}
+        trafficLabel={TRAFFIC_CONDITIONS[trafficIndex]?.label || 'Go-Slow'}
+        trafficMultiplier={
+          trafficIndex === 0 ? 1.0 : trafficIndex === 1 ? 1.08 : trafficIndex === 2 ? 1.22 : trafficIndex === 3 ? 1.42 : 1.68
+        }
+        onOpenLaptopOS={() => {
+          setIsPhoneOpen(false);
+          setIsLaptopOpen(true);
+        }}
         initialApp={phoneInitialApp}
         onInterstateTravel={(targetState, fare) => {
           // Bus fallback

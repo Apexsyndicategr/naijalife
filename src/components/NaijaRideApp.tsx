@@ -3,15 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { MapPin, Navigation, Clock, CheckCircle2, Car } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { MapPin, Navigation, Clock, CheckCircle2, Car, Lock, Gauge } from 'lucide-react';
 import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { getAuthBearerHeaders } from '../services/economyService';
+import { getStateLocations } from '../data/multiStateLocations';
 
 export interface NaijaRideAppProps {
   userProfile?: UserProfile;
   currentStateId?: string;
+  currentLocationLabel?: string;
+  trafficLabel?: string;
+  trafficMultiplier?: number;
   onUpdateProfile?: (updatedProfile: UserProfile) => void;
   onShowToast?: (msg: string) => void;
   triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
@@ -35,60 +39,60 @@ const DEFAULT_COMPANIES: RideCompanyDef[] = [
   {
     id: 'ekogo',
     name: 'EkoGo',
-    tagline: 'Everyday Smart City Rides',
+    tagline: 'Standard City Sedan Dispatch',
     color: '#10b981',
     rating: 4.7,
-    baseNGN: 1200,
-    perUnitNGN: 380,
-    baseCAD: 6.5,
-    perUnitCAD: 1.9,
-    tierLabel: 'Value Economy',
+    baseNGN: 40000,
+    perUnitNGN: 1450,
+    baseCAD: 45,
+    perUnitCAD: 2.35,
+    tierLabel: 'Economy Sedan',
     etaMins: 4,
   },
   {
     id: 'swiftcab',
     name: 'SwiftCab',
-    tagline: 'AC Comfort & Priority Dispatch',
+    tagline: 'AC Priority Comfort Sedan',
     color: '#f59e0b',
     rating: 4.9,
-    baseNGN: 1850,
-    perUnitNGN: 470,
-    baseCAD: 9.0,
-    perUnitCAD: 2.35,
-    tierLabel: 'Comfort Sedan',
+    baseNGN: 48500,
+    perUnitNGN: 1850,
+    baseCAD: 58,
+    perUnitCAD: 2.95,
+    tierLabel: 'Comfort Class',
     etaMins: 2,
   },
   {
     id: 'mapleride',
     name: 'RoyalLux Ride',
-    tagline: 'Executive SUV Chauffeur',
+    tagline: 'Executive Armored SUV Chauffeur',
     color: '#38bdf8',
     rating: 4.95,
-    baseNGN: 3400,
-    perUnitNGN: 720,
-    baseCAD: 15.0,
-    perUnitCAD: 3.4,
-    tierLabel: 'Executive Class',
+    baseNGN: 68000,
+    perUnitNGN: 2650,
+    baseCAD: 88,
+    perUnitCAD: 4.2,
+    tierLabel: 'Executive SUV',
     etaMins: 3,
   },
 ];
 
-const NIGERIA_SPOTS = [
-  { name: 'Victoria Island Financial District', km: 0 },
-  { name: 'Lekki Phase 1 Gate', km: 7 },
+const FALLBACK_NIGERIA_SPOTS = [
+  { name: 'Victoria Island Financial District', km: 6 },
+  { name: 'Lekki Phase 1 Gate', km: 11 },
   { name: 'Ikeja City Mall & Tech Hub', km: 18 },
   { name: 'Murtala Muhammed Airport (LOS)', km: 22 },
   { name: 'Yaba Coding Campus', km: 13 },
   { name: 'Banana Island Private Estates', km: 9 },
 ];
 
-const CANADA_SPOTS = [
-  { name: 'Toronto Union Station Core', km: 0 },
-  { name: 'Yorkville Bloor West', km: 4 },
+const FALLBACK_CANADA_SPOTS = [
+  { name: 'Toronto Union Station Core', km: 5 },
+  { name: 'Yorkville Bloor West', km: 8 },
   { name: 'Toronto Pearson Airport (YYZ)', km: 26 },
   { name: 'Scarborough Town Centre', km: 21 },
   { name: 'Mississauga Square One', km: 29 },
-  { name: 'Harbourfront Financial Pier', km: 2 },
+  { name: 'Harbourfront Financial Pier', km: 4 },
 ];
 
 function ProviderLogo({ id, accent }: { id: string; accent: string }) {
@@ -111,19 +115,55 @@ function ProviderLogo({ id, accent }: { id: string; accent: string }) {
 export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
   userProfile,
   currentStateId = 'lagos',
+  currentLocationLabel,
+  trafficLabel = 'Go-Slow',
+  trafficMultiplier = 1.22,
   onUpdateProfile,
   onShowToast,
   triggerSound,
 }) => {
   const isCanada = currentStateId === 'canada' || userProfile?.currentCountry === 'canada';
-  const spots = isCanada ? CANADA_SPOTS : NIGERIA_SPOTS;
+
+  // Automatic locked pickup based on live map location
+  const lockedPickup = useMemo(() => {
+    if (currentLocationLabel && currentLocationLabel.trim().length > 0) {
+      return currentLocationLabel.trim();
+    }
+    return isCanada
+      ? 'Downtown Toronto Core · Canada'
+      : `${currentStateId.toUpperCase()} Central District`;
+  }, [currentLocationLabel, currentStateId, isCanada]);
+
+  // Dynamic destination list from actual state locations (filtering out current pickup)
+  const destinationOptions = useMemo(() => {
+    const stateLocs = getStateLocations(currentStateId || 'lagos');
+    const baseList =
+      stateLocs.length > 0
+        ? stateLocs.map((loc, idx) => {
+            const distFromCenter = Math.hypot((loc.x || 50) - 50, (loc.y || 50) - 50);
+            return {
+              name: loc.name,
+              km: Math.max(4, Math.min(42, Math.round(4 + distFromCenter * 0.55 + (idx % 4)))),
+            };
+          })
+        : isCanada
+        ? FALLBACK_CANADA_SPOTS
+        : FALLBACK_NIGERIA_SPOTS;
+
+    return baseList.filter((s) => !lockedPickup.toLowerCase().includes(s.name.toLowerCase()));
+  }, [currentStateId, isCanada, lockedPickup]);
 
   const [tab, setTab] = useState<'book' | 'history'>('book');
   const [companies, setCompanies] = useState<RideCompanyDef[]>(DEFAULT_COMPANIES);
-  const [pickup, setPickup] = useState(spots[0].name);
-  const [destination, setDestination] = useState(spots[1].name);
+  const [destination, setDestination] = useState<string>(destinationOptions[0]?.name || 'City Center');
   const [rides, setRides] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (destinationOptions.length > 0 && !destinationOptions.some((d) => d.name === destination)) {
+      setDestination(destinationOptions[0].name);
+    }
+  }, [destinationOptions, destination]);
 
   const loadRides = useCallback(async () => {
     try {
@@ -169,13 +209,24 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
     return () => window.clearInterval(timer);
   }, [activeRide, loadRides, onShowToast, triggerSound]);
 
-  const pKm = spots.find((s) => s.name === pickup)?.km ?? 0;
-  const dKm = spots.find((s) => s.name === destination)?.km ?? 8;
-  const distanceKm = Math.max(2, Math.abs(dKm - pKm) + 3);
+  const selectedDestObj = destinationOptions.find((s) => s.name === destination);
+  const distanceKm = selectedDestObj?.km ?? 8;
+  const safeTrafficMult = Math.max(1.0, Math.min(2.0, trafficMultiplier || 1.0));
+
+  const computeFare = (p: RideCompanyDef) => {
+    if (isCanada) {
+      const base = Math.max(45, p.baseCAD);
+      const raw = Number(((base + distanceKm * p.perUnitCAD) * safeTrafficMult).toFixed(2));
+      return Math.max(45, raw);
+    }
+    const baseNGN = Math.max(40000, p.baseNGN);
+    const rawNGN = Math.round((baseNGN + distanceKm * p.perUnitNGN) * safeTrafficMult);
+    return Math.max(40000, rawNGN);
+  };
 
   const handleBookRide = async (provider: RideCompanyDef) => {
-    if (pickup === destination) {
-      onShowToast?.('Pickup and destination must be different.');
+    if (!destination.trim() || lockedPickup.toLowerCase() === destination.toLowerCase()) {
+      onShowToast?.('Please choose a valid destination.');
       return;
     }
 
@@ -187,9 +238,11 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
         headers,
         body: JSON.stringify({
           companyId: provider.id,
-          pickup,
+          pickup: lockedPickup,
           destination,
           distanceKm,
+          trafficMultiplier: safeTrafficMult,
+          trafficLabel,
           country: isCanada ? 'canada' : 'nigeria',
           requestId: `ride_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
@@ -227,7 +280,7 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
           <div>
             <h3 className="text-xs font-black text-white">Naija Ride Dispatch</h3>
             <p className="text-[10px] text-teal-300 font-mono">
-              {isCanada ? 'Ontario Ride Network (CAD)' : `${currentStateId?.toUpperCase()} Transit (NGN)`}
+              {isCanada ? 'Canada Mobility Network (CAD)' : `${currentStateId?.toUpperCase()} Mobility (Min ₦40,000)`}
             </p>
           </div>
         </div>
@@ -276,47 +329,56 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
 
       {tab === 'book' ? (
         <div className="space-y-3">
-          <div className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2">
+          <div className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2.5">
             <div>
-              <label className="text-[10px] font-mono text-zinc-400 uppercase flex items-center gap-1 mb-1">
-                <MapPin className="w-3 h-3 text-emerald-400" /> Pickup
+              <label className="text-[10px] font-mono text-zinc-400 uppercase flex items-center justify-between mb-1">
+                <span className="flex items-center gap-1">
+                  <MapPin className="w-3 h-3 text-emerald-400" /> Live GPS Pickup
+                </span>
+                <span className="flex items-center gap-1 text-[9px] text-emerald-400 font-bold">
+                  <Lock className="w-2.5 h-2.5" /> Auto-Locked
+                </span>
               </label>
-              <select
-                value={pickup}
-                onChange={(e) => setPickup(e.target.value)}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-white"
-              >
-                {spots.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+              <div className="w-full bg-zinc-900/90 border border-emerald-500/35 rounded-xl px-3 py-2 text-xs text-emerald-200 font-semibold flex items-center justify-between gap-2">
+                <span className="truncate">{lockedPickup}</span>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              </div>
             </div>
+
             <div>
-              <label className="text-[10px] font-mono text-zinc-400 uppercase flex items-center gap-1 mb-1">
-                <Navigation className="w-3 h-3 text-amber-400" /> Destination (~{distanceKm} km)
+              <label className="text-[10px] font-mono text-zinc-400 uppercase flex items-center justify-between mb-1">
+                <span className="flex items-center gap-1">
+                  <Navigation className="w-3 h-3 text-amber-400" /> Destination
+                </span>
+                <span className="text-[9px] text-amber-300 font-bold">Est. {distanceKm} km Route</span>
               </label>
               <select
                 value={destination}
                 onChange={(e) => setDestination(e.target.value)}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-white"
+                className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
               >
-                {spots.map((s) => (
+                {destinationOptions.map((s) => (
                   <option key={s.name} value={s.name}>
-                    {s.name}
+                    {s.name} ({s.km} km)
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="pt-1 border-t border-zinc-800/80 flex items-center justify-between text-[10px] font-mono text-zinc-400">
+              <span className="flex items-center gap-1">
+                <Gauge className="w-3 h-3 text-amber-400" /> Traffic: <strong className="text-zinc-200">{trafficLabel}</strong> ({safeTrafficMult.toFixed(2)}x)
+              </span>
+              <span className="text-teal-300">
+                Min Fare: {isCanada ? formatCAD(45) : formatNaira(40000)}
+              </span>
             </div>
           </div>
 
           <div className="space-y-2">
             {companies.map((p) => {
-              const fare = isCanada
-                ? +(p.baseCAD + distanceKm * p.perUnitCAD).toFixed(2)
-                : Math.round(p.baseNGN + distanceKm * p.perUnitNGN);
-              const eta = p.etaMins + Math.floor(distanceKm / 6);
+              const fare = computeFare(p);
+              const driveMins = Math.round((p.etaMins + distanceKm * 1.4) * safeTrafficMult);
               return (
                 <div key={p.id} className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -326,8 +388,10 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
                         {p.name} <span className="text-[9px] text-zinc-400 font-normal">· {p.tierLabel} ({p.rating}★)</span>
                       </div>
                       <div className="text-[10px] text-zinc-400 truncate">{p.tagline}</div>
-                      <div className="text-[10px] font-mono text-teal-300 flex items-center gap-1 mt-0.5">
-                        <Clock className="w-3 h-3" /> {eta} mins away
+                      <div className="text-[10px] font-mono text-teal-300 flex items-center gap-1.5 mt-0.5">
+                        <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {p.etaMins}m pickup</span>
+                        <span>·</span>
+                        <span>~{driveMins}m trip</span>
                       </div>
                     </div>
                   </div>
@@ -353,16 +417,16 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
           ) : (
             rides.map((r) => (
               <div key={r.id} className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 flex justify-between items-center text-xs">
-                <div>
-                  <div className="font-bold text-white flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>{r.companyName}: {r.destination}</span>
+                <div className="min-w-0 pr-2">
+                  <div className="font-bold text-white flex items-center gap-1 truncate">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">{r.companyName}: {r.destination}</span>
                   </div>
-                  <div className="text-[10px] text-zinc-500 font-mono">
+                  <div className="text-[10px] text-zinc-500 font-mono truncate">
                     From {r.pickup} · {r.driverName} · {r.status}
                   </div>
                 </div>
-                <span className="font-mono font-bold text-teal-300">
+                <span className="font-mono font-bold text-teal-300 shrink-0">
                   {r.currency === 'CAD' ? formatCAD(r.fareMajor) : formatNaira(r.fareMajor)}
                 </span>
               </div>

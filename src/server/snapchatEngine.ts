@@ -9,9 +9,31 @@ import { EconomyEngine } from './economyEngine.ts';
 import { realtimeHub } from './realtimeHub.ts';
 import { majorToMinor } from '../utils/bigMoney.ts';
 
-export interface SnapAccount {
+export const NAIJA_CHAT_PLUS_WEEKLY_NGN = 10000;
+
+/**
+ * Computes the timestamp (ms) of the upcoming Sunday at 00:00:00 WAT (UTC+1).
+ */
+export function getNextSundayWatTimestamp(nowMs: number = Date.now()): number {
+  const watOffsetMs = 3600 * 1000;
+  const watDate = new Date(nowMs + watOffsetMs);
+  const dayOfWeek = watDate.getUTCDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const daysUntilSunday = dayOfWeek === 0 ? 7 : 7 - dayOfWeek;
+  const targetWatMidnight = Date.UTC(
+    watDate.getUTCFullYear(),
+    watDate.getUTCMonth(),
+    watDate.getUTCDate() + daysUntilSunday,
+    0,
+    0,
+    0,
+    0
+  );
+  return targetWatMidnight - watOffsetMs;
+}
+
+export interface ChatAccount {
   usernameLower: string;
-  snapUsername: string;
+  chatUsername: string;
   displayName: string;
   bio: string;
   avatarEmoji: string;
@@ -21,12 +43,15 @@ export interface SnapAccount {
   friends: string[];
   incomingRequests: Array<{ from: string; createdAt: number }>;
   outgoingRequests: Array<{ to: string; createdAt: number }>;
-  snapScore: number;
-  isSnapPlus: boolean;
-  snapPlusExpiresAt: number;
+  chatScore: number;
+  isPlusActive: boolean;
+  plusExpiresAt: number;
+  plusAutoRenew: boolean;
+  plusCancelled: boolean;
+  plusNextBillingAt: number;
   plusCustom: {
-    profileTheme: 'gold' | 'emerald' | 'obsidian' | 'sunset';
-    appIcon: 'classic' | 'noir' | 'neon_emerald' | 'royal_gold';
+    profileTheme: 'emerald' | 'gold' | 'obsidian' | 'lagos_jade';
+    appIcon: 'classic' | 'emerald_crown' | 'obsidian_gold' | 'neon_jade';
     chatBackground: 'default' | 'lagos_night' | 'toronto_aurora' | 'emerald_grid';
     storyFrame: 'classic' | 'gold_halo' | 'emerald_pulse';
   };
@@ -34,7 +59,7 @@ export interface SnapAccount {
   updatedAt: number;
 }
 
-export interface SnapGroup {
+export interface ChatGroup {
   id: string;
   name: string;
   creator: string;
@@ -42,7 +67,7 @@ export interface SnapGroup {
   createdAt: number;
 }
 
-export interface SnapDirectMessage {
+export interface ChatDirectMessage {
   id: string;
   threadType: 'dm' | 'group';
   groupId?: string;
@@ -50,7 +75,8 @@ export interface SnapDirectMessage {
   toUser?: string;
   text: string;
   mediaDataUrl?: string;
-  mediaType?: 'image' | 'video';
+  mediaType?: 'image' | 'video' | 'voice';
+  durationSecs?: number;
   filterUsed?: string;
   disappearSeconds: 0 | 10 | 60 | 86400;
   expiresAt?: number;
@@ -61,7 +87,7 @@ export interface SnapDirectMessage {
   timestamp: number;
 }
 
-export interface SnapStory {
+export interface ChatStory {
   id: string;
   author: string;
   authorDisplayName: string;
@@ -77,7 +103,7 @@ export interface SnapStory {
   expiresAt: number;
 }
 
-export interface SnapReport {
+export interface ChatReport {
   id: string;
   reporter: string;
   targetUser: string;
@@ -85,31 +111,74 @@ export interface SnapReport {
   createdAt: number;
 }
 
-export interface SnapchatState {
-  accounts: Record<string, SnapAccount>;
-  groups: Record<string, SnapGroup>;
-  messages: SnapDirectMessage[];
-  stories: SnapStory[];
-  reports: SnapReport[];
+export interface NaijaChatState {
+  accounts: Record<string, ChatAccount>;
+  groups: Record<string, ChatGroup>;
+  messages: ChatDirectMessage[];
+  stories: ChatStory[];
+  reports: ChatReport[];
 }
 
-export class SnapchatEngine {
+export class NaijaChatEngine {
   private filePath: string;
-  public state: SnapchatState;
+  private legacyFilePath: string;
+  public state: NaijaChatState;
 
   constructor(dbDir: string) {
-    this.filePath = path.resolve(dbDir, 'snapchat_ecosystem.json');
+    this.filePath = path.resolve(dbDir, 'naijachat_ecosystem.json');
+    this.legacyFilePath = path.resolve(dbDir, 'snapchat_ecosystem.json');
     this.state = this.load();
   }
 
-  private load(): SnapchatState {
+  private normalizeAccount(raw: any, cleanKey: string): ChatAccount {
+    const plusExpiresAt = Number(raw.plusExpiresAt || raw.snapPlusExpiresAt || 0);
+    const isPlusActive = Boolean(raw.isPlusActive ?? raw.isSnapPlus) && plusExpiresAt > Date.now();
+    return {
+      usernameLower: raw.usernameLower || cleanKey,
+      chatUsername: raw.chatUsername || raw.snapUsername || cleanKey,
+      displayName: raw.displayName || cleanKey,
+      bio: raw.bio || 'Living large in Naija Life',
+      avatarEmoji: raw.avatarEmoji === '👻' ? '💬' : raw.avatarEmoji || '😎',
+      privacyMessages: raw.privacyMessages === 'friends' ? 'friends' : 'everyone',
+      privacyStories: raw.privacyStories === 'friends' ? 'friends' : 'everyone',
+      blockedUsers: Array.isArray(raw.blockedUsers) ? raw.blockedUsers : [],
+      friends: Array.isArray(raw.friends) ? raw.friends : [],
+      incomingRequests: Array.isArray(raw.incomingRequests) ? raw.incomingRequests : [],
+      outgoingRequests: Array.isArray(raw.outgoingRequests) ? raw.outgoingRequests : [],
+      chatScore: Number(raw.chatScore ?? raw.snapScore ?? 50),
+      isPlusActive,
+      plusExpiresAt,
+      plusAutoRenew: Boolean(raw.plusAutoRenew ?? (isPlusActive && !raw.plusCancelled)),
+      plusCancelled: Boolean(raw.plusCancelled ?? false),
+      plusNextBillingAt: Number(raw.plusNextBillingAt || plusExpiresAt || 0),
+      plusCustom: {
+        profileTheme: raw.plusCustom?.profileTheme || 'emerald',
+        appIcon: raw.plusCustom?.appIcon || 'classic',
+        chatBackground: raw.plusCustom?.chatBackground || 'default',
+        storyFrame: raw.plusCustom?.storyFrame || 'classic',
+      },
+      streaks: raw.streaks || {},
+      updatedAt: Number(raw.updatedAt || Date.now()),
+    };
+  }
+
+  private load(): NaijaChatState {
     try {
       const dir = path.dirname(this.filePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      if (fs.existsSync(this.filePath)) {
-        const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
+      const sourcePath = fs.existsSync(this.filePath)
+        ? this.filePath
+        : fs.existsSync(this.legacyFilePath)
+        ? this.legacyFilePath
+        : null;
+      if (sourcePath) {
+        const parsed = JSON.parse(fs.readFileSync(sourcePath, 'utf-8'));
+        const accounts: Record<string, ChatAccount> = {};
+        for (const [k, v] of Object.entries(parsed.accounts || {})) {
+          accounts[k] = this.normalizeAccount(v, k);
+        }
         return {
-          accounts: parsed.accounts || {},
+          accounts,
           groups: parsed.groups || {},
           messages: Array.isArray(parsed.messages) ? parsed.messages : [],
           stories: Array.isArray(parsed.stories) ? parsed.stories : [],
@@ -117,7 +186,7 @@ export class SnapchatEngine {
         };
       }
     } catch (err) {
-      console.error('Error loading snapchat ecosystem:', err);
+      console.error('Error loading Naija Chat ecosystem:', err);
     }
     return { accounts: {}, groups: {}, messages: [], stories: [], reports: [] };
   }
@@ -131,7 +200,7 @@ export class SnapchatEngine {
       fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf-8');
       fs.renameSync(tmp, this.filePath);
     } catch (err) {
-      console.error('Error saving snapchat ecosystem:', err);
+      console.error('Error saving Naija Chat ecosystem:', err);
     }
   }
 
@@ -141,25 +210,25 @@ export class SnapchatEngine {
     this.state.messages = this.state.messages.filter((m) => !m.expiresAt || m.expiresAt > nowMs);
     this.state.stories = this.state.stories.filter((s) => s.expiresAt > nowMs);
     for (const acc of Object.values(this.state.accounts)) {
-      if (acc.isSnapPlus && acc.snapPlusExpiresAt > 0 && acc.snapPlusExpiresAt <= nowMs) {
-        acc.isSnapPlus = false;
+      if (acc.isPlusActive && acc.plusExpiresAt > 0 && acc.plusExpiresAt <= nowMs && (!acc.plusAutoRenew || acc.plusCancelled)) {
+        acc.isPlusActive = false;
       }
     }
     return this.state.messages.length !== prevMsgLen || this.state.stories.length !== prevStoryLen;
   }
 
-  public ensureAccount(username: string, displayName?: string, isOwner = false): SnapAccount {
+  public ensureAccount(username: string, displayName?: string, isOwner = false): ChatAccount {
     const clean = username.toLowerCase().trim();
     const existing = this.state.accounts[clean];
     if (existing) {
-      if (existing.isSnapPlus && existing.snapPlusExpiresAt > 0 && existing.snapPlusExpiresAt <= Date.now()) {
-        existing.isSnapPlus = false;
+      if (existing.isPlusActive && existing.plusExpiresAt > 0 && existing.plusExpiresAt <= Date.now() && (!existing.plusAutoRenew || existing.plusCancelled)) {
+        existing.isPlusActive = false;
       }
       return existing;
     }
-    const created: SnapAccount = {
+    const created: ChatAccount = {
       usernameLower: clean,
-      snapUsername: clean,
+      chatUsername: clean,
       displayName: (displayName || username).trim() || clean,
       bio: 'Living large in Naija Life',
       avatarEmoji: '😎',
@@ -169,11 +238,14 @@ export class SnapchatEngine {
       friends: [],
       incomingRequests: [],
       outgoingRequests: [],
-      snapScore: isOwner ? 1000 : 50,
-      isSnapPlus: false,
-      snapPlusExpiresAt: 0,
+      chatScore: isOwner ? 1000 : 50,
+      isPlusActive: false,
+      plusExpiresAt: 0,
+      plusAutoRenew: false,
+      plusCancelled: false,
+      plusNextBillingAt: 0,
       plusCustom: {
-        profileTheme: 'gold',
+        profileTheme: 'emerald',
         appIcon: 'classic',
         chatBackground: 'default',
         storyFrame: 'classic',
@@ -186,6 +258,58 @@ export class SnapchatEngine {
     return created;
   }
 
+  /**
+   * Checks whether an active Naija Chat Plus membership with Sunday auto-renew
+   * has reached its Sunday WAT billing boundary and attempts weekly NGN 10,000 billing.
+   */
+  public processSundayRenewalIfDue(params: {
+    uid: string;
+    username: string;
+    economy: EconomyEngine;
+  }): { renewed: boolean; suspended: boolean; account: ChatAccount; economyAccount?: any } {
+    const acc = this.ensureAccount(params.username);
+    const now = Date.now();
+    if (!acc.plusAutoRenew || acc.plusCancelled || !acc.plusNextBillingAt || now < acc.plusNextBillingAt) {
+      if (acc.isPlusActive && acc.plusExpiresAt > 0 && now >= acc.plusExpiresAt) {
+        acc.isPlusActive = false;
+        this.save();
+      }
+      return { renewed: false, suspended: false, account: acc };
+    }
+
+    const nextSun = getNextSundayWatTimestamp(now);
+    const debitRes = params.economy.debitMinor({
+      uid: params.uid,
+      currency: 'NGN',
+      amountMinor: majorToMinor(NAIJA_CHAT_PLUS_WEEKLY_NGN),
+      title: 'Naija Chat Plus Weekly Renewal (Sunday WAT)',
+      category: 'lifestyle',
+      recipientOrSender: 'Naija Chat Plus Weekly Billing',
+      requestId: `ncp_sun_${acc.plusNextBillingAt}_${params.uid}`,
+    });
+
+    if (!debitRes.ok) {
+      // Insufficient balance: suspend Plus cleanly without negative balance
+      acc.isPlusActive = false;
+      acc.plusAutoRenew = false;
+      acc.plusCancelled = true;
+      acc.plusNextBillingAt = 0;
+      this.save();
+      return { renewed: false, suspended: true, account: acc };
+    }
+
+    acc.isPlusActive = true;
+    acc.plusExpiresAt = nextSun;
+    acc.plusNextBillingAt = nextSun;
+    acc.plusCancelled = false;
+    acc.updatedAt = now;
+    if (debitRes.account) {
+      this.syncEconomyFlags(debitRes.account, acc);
+    }
+    this.save();
+    return { renewed: true, suspended: false, account: acc, economyAccount: debitRes.account };
+  }
+
   public isBlockedEitherWay(userA: string, userB: string): boolean {
     const a = this.state.accounts[userA.toLowerCase().trim()];
     const b = this.state.accounts[userB.toLowerCase().trim()];
@@ -194,7 +318,7 @@ export class SnapchatEngine {
     return Boolean(a?.blockedUsers?.includes(cleanB) || b?.blockedUsers?.includes(cleanA));
   }
 
-  public updateProfile(username: string, updates: Partial<SnapAccount>): SnapAccount {
+  public updateProfile(username: string, updates: Partial<ChatAccount>): ChatAccount {
     const acc = this.ensureAccount(username);
     if (typeof updates.displayName === 'string' && updates.displayName.trim()) {
       acc.displayName = updates.displayName.trim().slice(0, 40);
@@ -211,7 +335,7 @@ export class SnapchatEngine {
     if (updates.privacyStories === 'everyone' || updates.privacyStories === 'friends') {
       acc.privacyStories = updates.privacyStories;
     }
-    if (updates.plusCustom && (acc.isSnapPlus && acc.snapPlusExpiresAt > Date.now())) {
+    if (updates.plusCustom && acc.isPlusActive && acc.plusExpiresAt > Date.now()) {
       acc.plusCustom = { ...acc.plusCustom, ...updates.plusCustom };
     }
     acc.updatedAt = Date.now();
@@ -219,7 +343,7 @@ export class SnapchatEngine {
     return acc;
   }
 
-  public sendFriendRequest(fromUser: string, toUser: string): { ok: boolean; error?: string; fromAcc?: SnapAccount } {
+  public sendFriendRequest(fromUser: string, toUser: string): { ok: boolean; error?: string; fromAcc?: ChatAccount } {
     const cleanFrom = fromUser.toLowerCase().trim();
     const cleanTo = toUser.toLowerCase().trim();
     if (!cleanFrom || !cleanTo || cleanFrom === cleanTo) {
@@ -235,7 +359,6 @@ export class SnapchatEngine {
       return { ok: false, error: `You and @${cleanTo} are already friends.` };
     }
 
-    // If the recipient already requested us, auto-accept
     if (fromAcc.incomingRequests.some((r) => r.from === cleanTo)) {
       return this.respondFriendRequest(cleanFrom, cleanTo, true);
     }
@@ -248,7 +371,7 @@ export class SnapchatEngine {
     }
     this.save();
     realtimeHub.sendToUser(cleanTo, {
-      type: 'snap:friend_request',
+      type: 'naijachat:friend_request',
       from: cleanFrom,
       displayName: fromAcc.displayName,
     });
@@ -259,7 +382,7 @@ export class SnapchatEngine {
     actorUser: string,
     requesterUser: string,
     accept: boolean
-  ): { ok: boolean; error?: string; fromAcc?: SnapAccount } {
+  ): { ok: boolean; error?: string; fromAcc?: ChatAccount } {
     const cleanActor = actorUser.toLowerCase().trim();
     const cleanReq = requesterUser.toLowerCase().trim();
     const actorAcc = this.ensureAccount(cleanActor);
@@ -272,7 +395,7 @@ export class SnapchatEngine {
       if (!actorAcc.friends.includes(cleanReq)) actorAcc.friends.push(cleanReq);
       if (!reqAcc.friends.includes(cleanActor)) reqAcc.friends.push(cleanActor);
       realtimeHub.sendToUser(cleanReq, {
-        type: 'snap:friend_accepted',
+        type: 'naijachat:friend_accepted',
         by: cleanActor,
       });
     }
@@ -280,7 +403,7 @@ export class SnapchatEngine {
     return { ok: true, fromAcc: actorAcc };
   }
 
-  public toggleBlock(actorUser: string, targetUser: string, block: boolean): SnapAccount {
+  public toggleBlock(actorUser: string, targetUser: string, block: boolean): ChatAccount {
     const cleanActor = actorUser.toLowerCase().trim();
     const cleanTarget = targetUser.toLowerCase().trim();
     const actorAcc = this.ensureAccount(cleanActor);
@@ -298,8 +421,8 @@ export class SnapchatEngine {
     return actorAcc;
   }
 
-  public fileReport(reporter: string, targetUser: string, reason: string): SnapReport {
-    const rep: SnapReport = {
+  public fileReport(reporter: string, targetUser: string, reason: string): ChatReport {
+    const rep: ChatReport = {
       id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       reporter: reporter.toLowerCase().trim(),
       targetUser: targetUser.toLowerCase().trim(),
@@ -312,7 +435,7 @@ export class SnapchatEngine {
     return rep;
   }
 
-  public createGroup(creator: string, name: string, members: string[]): { ok: boolean; error?: string; group?: SnapGroup } {
+  public createGroup(creator: string, name: string, members: string[]): { ok: boolean; error?: string; group?: ChatGroup } {
     const cleanCreator = creator.toLowerCase().trim();
     const cleanName = name.trim().slice(0, 48);
     if (!cleanName) return { ok: false, error: 'Group name is required.' };
@@ -322,7 +445,7 @@ export class SnapchatEngine {
     if (cleanMembers.length < 2) {
       return { ok: false, error: 'Add at least 1 other citizen to create a group chat.' };
     }
-    const group: SnapGroup = {
+    const group: ChatGroup = {
       id: `grp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
       creator: cleanCreator,
@@ -332,7 +455,7 @@ export class SnapchatEngine {
     this.state.groups[group.id] = group;
     this.save();
     for (const member of cleanMembers) {
-      realtimeHub.sendToUser(member, { type: 'snap:group_created', group });
+      realtimeHub.sendToUser(member, { type: 'naijachat:group_created', group });
     }
     return { ok: true, group };
   }
@@ -343,11 +466,12 @@ export class SnapchatEngine {
     groupId?: string;
     text?: string;
     mediaDataUrl?: string;
-    mediaType?: 'image' | 'video';
+    mediaType?: 'image' | 'video' | 'voice';
+    durationSecs?: number;
     filterUsed?: string;
     disappearSeconds?: number;
     replyToStoryId?: string;
-  }): { ok: boolean; error?: string; message?: SnapDirectMessage } {
+  }): { ok: boolean; error?: string; message?: ChatDirectMessage } {
     const cleanFrom = params.fromUser.toLowerCase().trim();
     if (!cleanFrom) return { ok: false, error: 'Sender required.' };
 
@@ -383,7 +507,6 @@ export class SnapchatEngine {
         return { ok: false, error: `@${cleanTo} only accepts messages from friends.` };
       }
       if (realtimeHub.isUserOnline(cleanTo)) deliveredTo.push(cleanTo);
-      // Update streak
       const curStreak = fromAcc.streaks[cleanTo]?.days || 0;
       fromAcc.streaks[cleanTo] = { days: curStreak + 1, lastInteracted: Date.now() };
       const toStreak = toAcc.streaks[cleanFrom]?.days || 0;
@@ -391,11 +514,10 @@ export class SnapchatEngine {
     }
 
     const now = Date.now();
-    // If disappearSeconds === 86400, start countdown immediately; 10s/60s start countdown upon read
     const expiresAt = disappearSeconds === 86400 ? now + 86400 * 1000 : undefined;
 
-    const msg: SnapDirectMessage = {
-      id: `snap_${now}_${Math.random().toString(36).slice(2, 7)}`,
+    const msg: ChatDirectMessage = {
+      id: `ncm_${now}_${Math.random().toString(36).slice(2, 7)}`,
       threadType: params.groupId ? 'group' : 'dm',
       groupId: params.groupId,
       fromUser: cleanFrom,
@@ -403,6 +525,7 @@ export class SnapchatEngine {
       text: String(params.text || '').trim().slice(0, 1000),
       mediaDataUrl: params.mediaDataUrl,
       mediaType: params.mediaType,
+      durationSecs: typeof params.durationSecs === 'number' ? Math.max(1, Math.round(params.durationSecs)) : undefined,
       filterUsed: params.filterUsed,
       disappearSeconds,
       expiresAt,
@@ -413,7 +536,7 @@ export class SnapchatEngine {
       timestamp: now,
     };
 
-    fromAcc.snapScore += 10;
+    fromAcc.chatScore += 10;
     this.state.messages.unshift(msg);
     if (this.state.messages.length > 1500) {
       this.state.messages = this.state.messages.slice(0, 1500);
@@ -424,16 +547,16 @@ export class SnapchatEngine {
       const group = this.state.groups[params.groupId];
       for (const m of group.members) {
         if (m !== cleanFrom && !this.isBlockedEitherWay(cleanFrom, m)) {
-          realtimeHub.sendToUser(m, { type: 'snap:new_message', message: msg });
+          realtimeHub.sendToUser(m, { type: 'naijachat:new_message', message: msg });
         }
       }
     } else if (msg.toUser) {
-      realtimeHub.sendToUser(msg.toUser, { type: 'snap:new_message', message: msg });
+      realtimeHub.sendToUser(msg.toUser, { type: 'naijachat:new_message', message: msg });
     }
     return { ok: true, message: msg };
   }
 
-  public markThreadRead(reader: string, peerOrGroupId: string, isGroup = false): SnapDirectMessage[] {
+  public markThreadRead(reader: string, peerOrGroupId: string, isGroup = false): ChatDirectMessage[] {
     const cleanReader = reader.toLowerCase().trim();
     const cleanPeer = peerOrGroupId.toLowerCase().trim();
     const now = Date.now();
@@ -451,7 +574,7 @@ export class SnapchatEngine {
         }
         modified = true;
         realtimeHub.sendToUser(msg.fromUser, {
-          type: 'snap:message_read',
+          type: 'naijachat:message_read',
           messageId: msg.id,
           readBy: msg.readBy,
           expiresAt: msg.expiresAt,
@@ -462,7 +585,7 @@ export class SnapchatEngine {
     return this.getMessagesForUser(cleanReader);
   }
 
-  public reactMessage(actorUser: string, messageId: string, emoji: string): { ok: boolean; message?: SnapDirectMessage } {
+  public reactMessage(actorUser: string, messageId: string, emoji: string): { ok: boolean; message?: ChatDirectMessage } {
     const cleanActor = actorUser.toLowerCase().trim();
     const msg = this.state.messages.find((m) => m.id === messageId);
     if (!msg) return { ok: false };
@@ -473,12 +596,12 @@ export class SnapchatEngine {
       ? this.state.groups[msg.groupId]?.members || []
       : [msg.fromUser, msg.toUser || ''].filter(Boolean);
     for (const t of targets) {
-      realtimeHub.sendToUser(t, { type: 'snap:message_reaction', message: msg });
+      realtimeHub.sendToUser(t, { type: 'naijachat:message_reaction', message: msg });
     }
     return { ok: true, message: msg };
   }
 
-  public getMessagesForUser(username: string): SnapDirectMessage[] {
+  public getMessagesForUser(username: string): ChatDirectMessage[] {
     this.purgeExpired();
     const clean = username.toLowerCase().trim();
     const userGroupIds = new Set(
@@ -503,14 +626,14 @@ export class SnapchatEngine {
     bgGradient?: string;
     audience?: 'public' | 'friends';
     storyStyle?: string;
-  }): { ok: boolean; error?: string; story?: SnapStory } {
+  }): { ok: boolean; error?: string; story?: ChatStory } {
     const cleanAuthor = params.author.toLowerCase().trim();
     const acc = this.ensureAccount(cleanAuthor);
     if (params.mediaDataUrl && params.mediaDataUrl.length > 2_800_000) {
       return { ok: false, error: 'Story media exceeds 2MB size limit.' };
     }
     const now = Date.now();
-    const story: SnapStory = {
+    const story: ChatStory = {
       id: `sty_${now}_${Math.random().toString(36).slice(2, 6)}`,
       author: cleanAuthor,
       authorDisplayName: acc.displayName,
@@ -519,20 +642,20 @@ export class SnapchatEngine {
       mediaType: params.mediaType,
       bgGradient: params.bgGradient || 'from-emerald-600 via-teal-700 to-zinc-950',
       audience: params.audience === 'friends' ? 'friends' : 'public',
-      storyStyle: params.storyStyle || (acc.isSnapPlus ? acc.plusCustom.storyFrame : 'classic'),
+      storyStyle: params.storyStyle || (acc.isPlusActive ? acc.plusCustom.storyFrame : 'classic'),
       viewers: [],
       reactions: [],
       createdAt: now,
-      expiresAt: now + 24 * 60 * 60 * 1000, // strictly 24 hours
+      expiresAt: now + 24 * 60 * 60 * 1000,
     };
     this.state.stories.unshift(story);
-    acc.snapScore += 15;
+    acc.chatScore += 15;
     this.save();
-    realtimeHub.broadcastAll({ type: 'snap:story_posted', author: cleanAuthor, storyId: story.id });
+    realtimeHub.broadcastAll({ type: 'naijachat:story_posted', author: cleanAuthor, storyId: story.id });
     return { ok: true, story };
   }
 
-  public getVisibleStories(viewer: string): SnapStory[] {
+  public getVisibleStories(viewer: string): ChatStory[] {
     this.purgeExpired();
     const cleanViewer = viewer.toLowerCase().trim();
     return this.state.stories.filter((s) => {
@@ -546,7 +669,7 @@ export class SnapchatEngine {
     });
   }
 
-  public viewStory(viewer: string, storyId: string): SnapStory | null {
+  public viewStory(viewer: string, storyId: string): ChatStory | null {
     const cleanViewer = viewer.toLowerCase().trim();
     const story = this.state.stories.find((s) => s.id === storyId);
     if (!story) return null;
@@ -557,7 +680,7 @@ export class SnapchatEngine {
     return story;
   }
 
-  public reactStory(viewer: string, storyId: string, emoji: string): SnapStory | null {
+  public reactStory(viewer: string, storyId: string, emoji: string): ChatStory | null {
     const cleanViewer = viewer.toLowerCase().trim();
     const story = this.state.stories.find((s) => s.id === storyId);
     if (!story) return null;
@@ -565,7 +688,7 @@ export class SnapchatEngine {
     story.reactions.push({ user: cleanViewer, emoji: emoji.slice(0, 6) });
     this.save();
     realtimeHub.sendToUser(story.author, {
-      type: 'snap:story_reaction',
+      type: 'naijachat:story_reaction',
       storyId,
       from: cleanViewer,
       emoji,
@@ -573,46 +696,66 @@ export class SnapchatEngine {
     return story;
   }
 
-  public subscribeSnapPlus(params: {
+  public subscribeNaijaChatPlus(params: {
     uid: string;
     username: string;
-    currency: 'NGN' | 'CAD';
     economy: EconomyEngine;
     requestId?: string;
-  }): { ok: boolean; error?: string; account?: SnapAccount; economyAccount?: any; message?: string } {
-    const priceMajor = params.currency === 'CAD' ? 5 : 3500;
+    confirmed?: boolean;
+  }): { ok: boolean; error?: string; account?: ChatAccount; economyAccount?: any; message?: string } {
+    if (!params.confirmed) {
+      return { ok: false, error: 'Explicit subscription confirmation is required.' };
+    }
     const debitRes = params.economy.debitMinor({
       uid: params.uid,
-      currency: params.currency,
-      amountMinor: majorToMinor(priceMajor),
-      title: `Snapchat+ Monthly Membership (${params.currency === 'CAD' ? '$5 CAD' : '₦3,500'})`,
+      currency: 'NGN',
+      amountMinor: majorToMinor(NAIJA_CHAT_PLUS_WEEKLY_NGN),
+      title: 'Naija Chat Plus Weekly Subscription (₦10,000)',
       category: 'lifestyle',
-      recipientOrSender: 'Snapchat+ Subscription Billing',
+      recipientOrSender: 'Naija Chat Plus Billing',
       requestId: params.requestId,
     });
     if (!debitRes.ok) {
       return { ok: false, error: debitRes.error };
     }
+
     const acc = this.ensureAccount(params.username);
     const now = Date.now();
-    const baseExpiry = acc.snapPlusExpiresAt > now ? acc.snapPlusExpiresAt : now;
-    acc.isSnapPlus = true;
-    acc.snapPlusExpiresAt = baseExpiry + 30 * 24 * 60 * 60 * 1000;
-    acc.snapScore += 500;
+    const nextSun = getNextSundayWatTimestamp(now);
+    acc.isPlusActive = true;
+    acc.plusExpiresAt = nextSun;
+    acc.plusAutoRenew = true;
+    acc.plusCancelled = false;
+    acc.plusNextBillingAt = nextSun;
+    acc.chatScore += 500;
+    acc.updatedAt = now;
     if (debitRes.account) {
-      debitRes.account.snapPlusExpiresAt = acc.snapPlusExpiresAt;
-      this.economySyncFlag(debitRes.account, acc);
+      this.syncEconomyFlags(debitRes.account, acc);
     }
     this.save();
     return {
       ok: true,
       account: acc,
       economyAccount: debitRes.account,
-      message: `Snapchat+ Activated for 30 days! Custom icons, themes & story frames unlocked.`,
+      message: `Naija Chat Plus activated (₦10,000/week)! Auto-renews every Sunday WAT.`,
     };
   }
 
-  private economySyncFlag(econAcc: any, snapAcc: SnapAccount): void {
-    econAcc.snapPlusExpiresAt = snapAcc.snapPlusExpiresAt;
+  public updatePlusCancellation(username: string, cancelled: boolean): { ok: boolean; account: ChatAccount } {
+    const acc = this.ensureAccount(username);
+    acc.plusCancelled = cancelled;
+    acc.plusAutoRenew = !cancelled && acc.isPlusActive;
+    acc.updatedAt = Date.now();
+    this.save();
+    return { ok: true, account: acc };
+  }
+
+  private syncEconomyFlags(econAcc: any, chatAcc: ChatAccount): void {
+    econAcc.snapPlusExpiresAt = chatAcc.plusExpiresAt;
+    econAcc.naijaChatPlusAutoRenew = chatAcc.plusAutoRenew;
+    econAcc.naijaChatPlusCancelled = chatAcc.plusCancelled;
+    econAcc.naijaChatPlusNextBillingAt = chatAcc.plusNextBillingAt;
   }
 }
+
+export { NaijaChatEngine as SnapchatEngine };

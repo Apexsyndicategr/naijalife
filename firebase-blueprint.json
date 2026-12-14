@@ -366,6 +366,15 @@
         "snapPlusExpiresAt": {
           "type": "number"
         },
+        "naijaChatPlusAutoRenew": {
+          "type": "boolean"
+        },
+        "naijaChatPlusCancelled": {
+          "type": "boolean"
+        },
+        "naijaChatPlusNextBillingAt": {
+          "type": "number"
+        },
         "ownedLaptops": {
           "type": "array"
         },
@@ -435,6 +444,75 @@
         }
       },
       "required": ["uid", "version", "clientUpdatedAtMs", "deviceId", "saveData", "updatedAt"]
+    },
+    "TransferInboxRecord": {
+      "title": "TransferInboxRecord",
+      "description": "Bilateral cross-session pending transfer ledger ensuring recipient credits claim atomically even if recipient is offline at send time.",
+      "type": "object",
+      "properties": {
+        "txId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUsernameLower": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["NGN", "CAD"]
+        },
+        "amountMinor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[0-9]+$"
+        },
+        "amountMajor": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "referenceNo": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "claimed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["txId", "fromUid", "fromUsername", "toUid", "toUsernameLower", "currency", "amountMinor", "amountMajor", "status", "createdAt"]
     },
     "OwnerRoleGrant": {
       "title": "OwnerRoleGrant",
@@ -561,6 +639,10 @@
     "/game_saves/{uid}": {
       "schema": { "$ref": "#/entities/CloudGameSave" },
       "description": "Versioned cross-device cloud game save document."
+    },
+    "/transfer_inbox/{txId}": {
+      "schema": { "$ref": "#/entities/TransferInboxRecord" },
+      "description": "Bilateral transfer inbox allowing recipients to atomically claim incoming transfers across devices."
     },
     "/owner_roles/{uid}": {
       "schema": { "$ref": "#/entities/OwnerRoleGrant" },

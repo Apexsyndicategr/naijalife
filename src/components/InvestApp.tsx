@@ -4,10 +4,25 @@
  */
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { TrendingUp, RefreshCw, Info, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import {
+  TrendingUp,
+  RefreshCw,
+  Info,
+  ArrowUpRight,
+  ArrowDownRight,
+  Star,
+  BookOpen,
+  CheckCircle2,
+  Search,
+  BarChart3,
+} from 'lucide-react';
 import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { getAuthBearerHeaders } from '../services/economyService';
+import {
+  ACADEMY_LESSONS,
+  buildFallbackMarketSnapshot,
+} from '../data/simMarketCatalog';
 
 export interface InvestAppProps {
   userProfile?: UserProfile;
@@ -20,10 +35,11 @@ export interface InvestAppProps {
 interface MarketAsset {
   symbol: string;
   name: string;
-  market: 'NGX' | 'TSX' | 'FX';
+  market: 'NGX' | 'TSX' | 'GLOBAL' | 'FX';
   currency: 'NGN' | 'CAD';
   basePrice: number;
   currentPrice: number;
+  sector?: string;
   desc: string;
   series: Array<{ t: string; price: number }>;
 }
@@ -51,25 +67,82 @@ interface MarketOrder {
   timestamp: number;
 }
 
-function PriceSparkline({ points, positive }: { points: number[]; positive: boolean }) {
-  if (!points || points.length < 2) return null;
+function InteractiveAreaChart({
+  series,
+  positive,
+  currency,
+}: {
+  series: Array<{ t: string; price: number }>;
+  positive: boolean;
+  currency: 'NGN' | 'CAD';
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  if (!series || series.length < 2) return null;
+
+  const points = series.map((s) => s.price);
   const min = Math.min(...points);
   const max = Math.max(...points);
   const span = max - min || 1;
-  const w = 140;
-  const h = 42;
-  const coords = points
-    .map((p, i) => {
-      const x = (i / (points.length - 1)) * w;
-      const y = h - ((p - min) / span) * (h - 6) - 3;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
+  const w = 260;
+  const h = 76;
+
+  const coordsList = series.map((s, i) => {
+    const x = (i / (series.length - 1)) * w;
+    const y = h - 10 - ((s.price - min) / span) * (h - 20);
+    return { x, y, price: s.price, t: s.t };
+  });
+
+  const polylineStr = coordsList.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const areaStr = `0,${h} ${polylineStr} ${w},${h}`;
   const stroke = positive ? '#34d399' : '#fb7185';
+  const fill = positive ? 'rgba(52, 211, 153, 0.14)' : 'rgba(251, 113, 133, 0.14)';
+  const activePt = hoverIdx !== null ? coordsList[hoverIdx] : coordsList[coordsList.length - 1];
+
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-11 overflow-visible">
-      <polyline fill="none" stroke={stroke} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" points={coords} />
-    </svg>
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between text-[9px] font-mono text-zinc-400">
+        <span>
+          Low: <strong className="text-zinc-200">{currency === 'CAD' ? formatCAD(min) : formatNaira(min)}</strong>
+        </span>
+        <span>
+          {activePt.t}:{' '}
+          <strong className="text-cyan-300">{currency === 'CAD' ? formatCAD(activePt.price) : formatNaira(activePt.price)}</strong>
+        </span>
+        <span>
+          High: <strong className="text-zinc-200">{currency === 'CAD' ? formatCAD(max) : formatNaira(max)}</strong>
+        </span>
+      </div>
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className="w-full h-20 overflow-visible select-none"
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        <polygon points={areaStr} fill={fill} />
+        <polyline
+          fill="none"
+          stroke={stroke}
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={polylineStr}
+        />
+        {coordsList.map((pt, idx) => (
+          <g key={pt.t + idx}>
+            <circle
+              cx={pt.x}
+              cy={pt.y}
+              r={hoverIdx === idx ? 4.2 : 2.2}
+              fill={hoverIdx === idx ? '#ffffff' : stroke}
+              stroke={stroke}
+              strokeWidth="1.2"
+              className="cursor-pointer"
+              onMouseEnter={() => setHoverIdx(idx)}
+              onClick={() => setHoverIdx(idx)}
+            />
+          </g>
+        ))}
+      </svg>
+    </div>
   );
 }
 
@@ -85,16 +158,54 @@ export const InvestApp: React.FC<InvestAppProps> = ({
   onShowToast,
   triggerSound,
 }) => {
-  const [tab, setTab] = useState<'markets' | 'portfolio' | 'orders'>('markets');
-  const [marketFilter, setMarketFilter] = useState<'ALL' | 'NGX' | 'TSX' | 'FX'>('ALL');
-  const [assets, setAssets] = useState<MarketAsset[]>([]);
+  const fallback = useMemo(() => buildFallbackMarketSnapshot(), []);
+  const storageUid = userProfile?.uid || 'guest';
+
+  const [tab, setTab] = useState<'markets' | 'portfolio' | 'watchlist' | 'orders' | 'academy'>('markets');
+  const [marketFilter, setMarketFilter] = useState<'ALL' | 'NGX' | 'TSX' | 'GLOBAL' | 'FX'>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [assets, setAssets] = useState<MarketAsset[]>(fallback.quotes);
   const [holdings, setHoldings] = useState<Holding[]>([]);
   const [orders, setOrders] = useState<MarketOrder[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('MTNN');
   const [orderSide, setOrderSide] = useState<'buy' | 'sell'>('buy');
   const [qtyInput, setQtyInput] = useState<number>(10);
-  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(true);
   const [busy, setBusy] = useState(false);
+
+  const [watchlist, setWatchlist] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`naija_invest_watch_${storageUid}`);
+      const parsed = raw ? JSON.parse(raw) : ['MTNN', 'USD/NGN', 'SHOP.TO'];
+      return Array.isArray(parsed) ? parsed : ['MTNN', 'USD/NGN'];
+    } catch {
+      return ['MTNN', 'USD/NGN'];
+    }
+  });
+
+  const [completedLessons, setCompletedLessons] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`naija_invest_acad_${storageUid}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeLessonId, setActiveLessonId] = useState<string>(ACADEMY_LESSONS[0].id);
+  const [quizChoice, setQuizChoice] = useState<number | null>(null);
+
+  const toggleWatchlist = (symbol: string) => {
+    setWatchlist((prev) => {
+      const next = prev.includes(symbol) ? prev.filter((s) => s !== symbol) : [...prev, symbol];
+      try {
+        localStorage.setItem(`naija_invest_watch_${storageUid}`, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
 
   const loadMarket = useCallback(async () => {
     try {
@@ -102,12 +213,16 @@ export const InvestApp: React.FC<InvestAppProps> = ({
       const resp = await fetch('/api/invest/snapshot', { headers });
       const data = await resp.json();
       if (resp.ok && data.success) {
-        setAssets(Array.isArray(data.quotes) ? data.quotes : []);
+        if (Array.isArray(data.quotes) && data.quotes.length > 0) {
+          setAssets(data.quotes);
+        }
         setHoldings(Array.isArray(data.holdings) ? data.holdings : []);
         setOrders(Array.isArray(data.orders) ? data.orders : []);
       }
+    } catch {
+      // Keep fallback market catalog intact offline
     } finally {
-      setLoading(false);
+      setSyncing(false);
     }
   }, []);
 
@@ -128,10 +243,31 @@ export const InvestApp: React.FC<InvestAppProps> = ({
     return map;
   }, [holdings]);
 
+  const portfolioTotals = useMemo(() => {
+    let valNGN = 0;
+    let valCAD = 0;
+    let unrealizedNGN = 0;
+    let unrealizedCAD = 0;
+    let realizedNGN = 0;
+    let realizedCAD = 0;
+    for (const h of holdings) {
+      if (h.currency === 'CAD') {
+        valCAD += h.marketValue;
+        unrealizedCAD += h.unrealizedPnl;
+        realizedCAD += h.realizedPnl;
+      } else {
+        valNGN += h.marketValue;
+        unrealizedNGN += h.unrealizedPnl;
+        realizedNGN += h.realizedPnl;
+      }
+    }
+    return { valNGN, valCAD, unrealizedNGN, unrealizedCAD, realizedNGN, realizedCAD };
+  }, [holdings]);
+
   const handleOrder = async () => {
     if (!selectedAsset) return;
     if (!Number.isFinite(qtyInput) || qtyInput <= 0) {
-      onShowToast?.('Enter a positive share quantity.');
+      onShowToast?.('Enter a positive unit/share quantity.');
       return;
     }
     setBusy(true);
@@ -149,7 +285,7 @@ export const InvestApp: React.FC<InvestAppProps> = ({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        onShowToast?.(data.error || 'Order rejected.');
+        onShowToast?.(data.error || 'Simulated order rejected.');
         triggerSound?.('alert');
         return;
       }
@@ -165,55 +301,77 @@ export const InvestApp: React.FC<InvestAppProps> = ({
         });
       }
       if (data.snapshot) {
-        setAssets(data.snapshot.quotes || []);
+        if (Array.isArray(data.snapshot.quotes) && data.snapshot.quotes.length > 0) {
+          setAssets(data.snapshot.quotes);
+        }
         setHoldings(data.snapshot.holdings || []);
         setOrders(data.snapshot.orders || []);
       }
       onShowToast?.(
-        `${orderSide === 'buy' ? 'Bought' : 'Sold'} ${qtyInput} ${selectedAsset.symbol} @ ${
+        `Simulated ${orderSide.toUpperCase()} executed: ${qtyInput} ${selectedAsset.symbol} @ ${
           selectedAsset.currency === 'CAD' ? formatCAD(selectedAsset.currentPrice) : formatNaira(selectedAsset.currentPrice)
         }`
       );
       triggerSound?.('coin');
+    } catch {
+      onShowToast?.('Market trade server unavailable. Check connection.');
+      triggerSound?.('alert');
     } finally {
       setBusy(false);
     }
   };
 
-  const filteredAssets = assets.filter((a) => marketFilter === 'ALL' || a.market === marketFilter);
+  const filteredAssets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return assets.filter((a) => {
+      const matchMarket = marketFilter === 'ALL' || a.market === marketFilter;
+      const matchSearch =
+        !q ||
+        a.symbol.toLowerCase().includes(q) ||
+        a.name.toLowerCase().includes(q) ||
+        (a.sector || '').toLowerCase().includes(q);
+      return matchMarket && matchSearch;
+    });
+  }, [assets, marketFilter, searchQuery]);
+
   const holdingsList = holdings.filter((h) => h.quantity > 0 || h.realizedPnl !== 0);
+  const watchlistAssets = assets.filter((a) => watchlist.includes(a.symbol));
 
   return (
     <div className="space-y-3">
-      {/* Simulated Trading Disclosure */}
-      <div className="p-3 rounded-2xl bg-gradient-to-r from-cyan-950/90 via-zinc-950 to-black border border-cyan-500/40 space-y-1">
+      {/* Simulated Educational Trading Disclosure */}
+      <div className="p-3 rounded-2xl bg-gradient-to-r from-cyan-950/90 via-zinc-950 to-black border border-cyan-500/40 space-y-1.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-black text-cyan-200 flex items-center gap-1.5">
             <TrendingUp className="w-4 h-4 text-cyan-400" />
-            <span>Naija &amp; Toronto Markets</span>
+            <span>Naija &amp; Global Sim Exchange</span>
           </span>
-          <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 text-[9px] font-mono font-black">
-            SIMULATED EXCHANGE
+          <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 text-[9px] font-mono font-black">
+            SIMULATED GAME MARKET
           </span>
         </div>
-        <p className="text-[10px] text-zinc-400 flex items-center gap-1">
-          <Info className="w-3 h-3 text-cyan-400 shrink-0" />
-          <span>Simulated virtual market &amp; forex trading for in-game NGN/CAD balances only.</span>
+        <p className="text-[10px] text-zinc-300 flex items-start gap-1.5 leading-snug">
+          <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
+          <span>
+            All equities, index ETFs, and Forex pairs use <strong>simulated virtual market prices</strong> and your in-game currency for financial education &amp; strategy practice.
+          </span>
         </p>
       </div>
 
-      {/* Tabs */}
-      <div className="grid grid-cols-3 gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 text-[10px] font-bold">
+      {/* Navigation Tabs */}
+      <div className="grid grid-cols-5 gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 text-[9px] font-bold">
         {[
-          { id: 'markets', label: 'Markets & Charts' },
+          { id: 'markets', label: 'Markets' },
           { id: 'portfolio', label: `Portfolio (${holdingsList.length})` },
-          { id: 'orders', label: 'Order History' },
+          { id: 'watchlist', label: `Watch (${watchlistAssets.length})` },
+          { id: 'orders', label: 'Orders' },
+          { id: 'academy', label: 'Academy' },
         ].map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id as any)}
-            className={`py-1.5 rounded-lg cursor-pointer ${
+            className={`py-1.5 rounded-lg cursor-pointer truncate px-1 ${
               tab === t.id ? 'bg-cyan-500 text-black font-black' : 'text-zinc-400 hover:text-white'
             }`}
           >
@@ -222,32 +380,49 @@ export const InvestApp: React.FC<InvestAppProps> = ({
         ))}
       </div>
 
-      {loading && (
-        <div className="py-10 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
-          <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" /> Loading market feed...
+      {syncing && (
+        <div className="text-[10px] text-cyan-300 font-mono flex items-center justify-end gap-1">
+          <RefreshCw className="w-3 h-3 animate-spin" /> Syncing live portfolio...
         </div>
       )}
 
-      {!loading && tab === 'markets' && (
+      {/* TAB 1: MARKETS & FOREX DESK */}
+      {tab === 'markets' && (
         <div className="space-y-3">
-          {/* Selected Asset Chart & Order Box */}
           {selectedAsset && (() => {
             const changePct = getChangePct(selectedAsset);
-            const seriesNums = (selectedAsset.series || []).map((pt) => pt.price);
+            const isWatched = watchlist.includes(selectedAsset.symbol);
             return (
               <div className="p-3.5 rounded-2xl bg-zinc-950 border border-cyan-500/30 space-y-2.5">
-                <div className="flex items-start justify-between">
+                <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-xs font-black text-white">
-                      {selectedAsset.symbol} · {selectedAsset.name}
+                    <div className="text-xs font-black text-white flex items-center gap-1.5">
+                      <span>{selectedAsset.symbol}</span>
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-cyan-300 font-mono">
+                        {selectedAsset.market}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleWatchlist(selectedAsset.symbol)}
+                        title={isWatched ? 'Remove from watchlist' : 'Add to watchlist'}
+                        className="cursor-pointer"
+                      >
+                        <Star className={`w-3.5 h-3.5 ${isWatched ? 'text-amber-400 fill-amber-400' : 'text-zinc-500'}`} />
+                      </button>
                     </div>
-                    <div className="text-[10px] text-zinc-400 font-mono">{selectedAsset.market} ({selectedAsset.currency})</div>
+                    <div className="text-[10px] text-zinc-400">{selectedAsset.name}</div>
                   </div>
                   <div className="text-right">
                     <div className="text-sm font-mono font-black text-white">
-                      {selectedAsset.currency === 'CAD' ? formatCAD(selectedAsset.currentPrice) : formatNaira(selectedAsset.currentPrice)}
+                      {selectedAsset.currency === 'CAD'
+                        ? formatCAD(selectedAsset.currentPrice)
+                        : formatNaira(selectedAsset.currentPrice)}
                     </div>
-                    <div className={`text-[10px] font-mono font-bold flex items-center justify-end ${changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    <div
+                      className={`text-[10px] font-mono font-bold flex items-center justify-end ${
+                        changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
                       {changePct >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
                       {changePct >= 0 ? '+' : ''}
                       {changePct}%
@@ -255,20 +430,30 @@ export const InvestApp: React.FC<InvestAppProps> = ({
                   </div>
                 </div>
 
-                <PriceSparkline points={seriesNums} positive={changePct >= 0} />
+                <InteractiveAreaChart
+                  series={selectedAsset.series}
+                  positive={changePct >= 0}
+                  currency={selectedAsset.currency}
+                />
+
+                <p className="text-[10px] text-zinc-400">{selectedAsset.desc}</p>
 
                 <div className="grid grid-cols-2 gap-1 bg-zinc-900 p-1 rounded-xl text-[10px] font-bold">
                   <button
                     type="button"
                     onClick={() => setOrderSide('buy')}
-                    className={`py-1 rounded-lg cursor-pointer ${orderSide === 'buy' ? 'bg-emerald-500 text-black font-black' : 'text-zinc-400'}`}
+                    className={`py-1.5 rounded-lg cursor-pointer ${
+                      orderSide === 'buy' ? 'bg-emerald-500 text-black font-black' : 'text-zinc-400'
+                    }`}
                   >
                     BUY {selectedAsset.symbol}
                   </button>
                   <button
                     type="button"
                     onClick={() => setOrderSide('sell')}
-                    className={`py-1 rounded-lg cursor-pointer ${orderSide === 'sell' ? 'bg-rose-500 text-white font-black' : 'text-zinc-400'}`}
+                    className={`py-1.5 rounded-lg cursor-pointer ${
+                      orderSide === 'sell' ? 'bg-rose-500 text-white font-black' : 'text-zinc-400'
+                    }`}
                   >
                     SELL ({holdingsBySymbol[selectedAsset.symbol]?.quantity || 0} owned)
                   </button>
@@ -280,7 +465,7 @@ export const InvestApp: React.FC<InvestAppProps> = ({
                     min={1}
                     step="any"
                     value={qtyInput}
-                    onChange={(e) => setQtyInput(Number(e.target.value))}
+                    onChange={(e) => setQtyInput(Math.max(0, Number(e.target.value)))}
                     className="w-24 bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono"
                   />
                   <button
@@ -291,7 +476,7 @@ export const InvestApp: React.FC<InvestAppProps> = ({
                       orderSide === 'buy' ? 'bg-emerald-500 text-black' : 'bg-rose-600 text-white'
                     }`}
                   >
-                    {orderSide === 'buy' ? 'Buy' : 'Sell'}{' '}
+                    {busy ? 'Executing...' : orderSide === 'buy' ? 'Simulate Buy' : 'Simulate Sell'}{' '}
                     {selectedAsset.currency === 'CAD'
                       ? formatCAD(qtyInput * selectedAsset.currentPrice)
                       : formatNaira(qtyInput * selectedAsset.currentPrice)}
@@ -301,18 +486,29 @@ export const InvestApp: React.FC<InvestAppProps> = ({
             );
           })()}
 
-          {/* Exchange Filters */}
-          <div className="flex gap-1.5">
-            {(['ALL', 'NGX', 'TSX', 'FX'] as const).map((mf) => (
+          {/* Search & Exchange Filters */}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search NGX, TSX, ETFs, or Forex pairs..."
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-zinc-500"
+            />
+          </div>
+
+          <div className="flex gap-1 flex-wrap">
+            {(['ALL', 'NGX', 'TSX', 'GLOBAL', 'FX'] as const).map((mf) => (
               <button
                 key={mf}
                 type="button"
                 onClick={() => setMarketFilter(mf)}
-                className={`px-3 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
                   marketFilter === mf ? 'bg-cyan-500 text-black font-black' : 'bg-zinc-900 text-zinc-400'
                 }`}
               >
-                {mf}
+                {mf === 'FX' ? 'FOREX DESK' : mf}
               </button>
             ))}
           </div>
@@ -320,6 +516,7 @@ export const InvestApp: React.FC<InvestAppProps> = ({
           <div className="space-y-1.5">
             {filteredAssets.map((a) => {
               const changePct = getChangePct(a);
+              const isWatched = watchlist.includes(a.symbol);
               return (
                 <div
                   key={a.symbol}
@@ -331,8 +528,10 @@ export const InvestApp: React.FC<InvestAppProps> = ({
                   }`}
                 >
                   <div>
-                    <div className="text-xs font-black text-white">
-                      {a.symbol} <span className="text-[9px] text-zinc-400 font-mono">({a.market})</span>
+                    <div className="text-xs font-black text-white flex items-center gap-1.5">
+                      <span>{a.symbol}</span>
+                      <span className="text-[9px] text-zinc-400 font-mono">({a.market})</span>
+                      {isWatched && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
                     </div>
                     <div className="text-[10px] text-zinc-400">{a.name}</div>
                   </div>
@@ -353,17 +552,37 @@ export const InvestApp: React.FC<InvestAppProps> = ({
       )}
 
       {/* TAB 2: PORTFOLIO & P&L */}
-      {!loading && tab === 'portfolio' && (
-        <div className="space-y-2">
+      {tab === 'portfolio' && (
+        <div className="space-y-2.5">
+          <div className="p-3 rounded-2xl bg-zinc-950 border border-cyan-500/30 grid grid-cols-2 gap-2 text-[10px] font-mono">
+            <div>
+              <div className="text-zinc-400">NGN Portfolio Value</div>
+              <div className="text-xs font-black text-white">{formatNaira(portfolioTotals.valNGN)}</div>
+              <div className={portfolioTotals.unrealizedNGN >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                Unrealized: {portfolioTotals.unrealizedNGN >= 0 ? '+' : ''}
+                {formatNaira(portfolioTotals.unrealizedNGN)}
+              </div>
+            </div>
+            <div>
+              <div className="text-zinc-400">CAD Portfolio Value</div>
+              <div className="text-xs font-black text-white">{formatCAD(portfolioTotals.valCAD)}</div>
+              <div className={portfolioTotals.unrealizedCAD >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                Unrealized: {portfolioTotals.unrealizedCAD >= 0 ? '+' : ''}
+                {formatCAD(portfolioTotals.unrealizedCAD)}
+              </div>
+            </div>
+          </div>
+
           {holdingsList.length === 0 ? (
-            <div className="p-6 text-center text-xs text-zinc-500 rounded-2xl bg-zinc-950 border border-zinc-800">
-              No active positions. Buy NGX, TSX, or FX assets to build your portfolio!
+            <div className="p-6 text-center text-xs text-zinc-500 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2">
+              <BarChart3 className="w-7 h-7 text-cyan-500/60 mx-auto" />
+              <p>No active positions yet. Practice with simulated NGX, TSX, or Forex pairs in Markets.</p>
             </div>
           ) : (
             holdingsList.map((h) => {
               const fmt = (n: number) => (h.currency === 'CAD' ? formatCAD(n) : formatNaira(n));
               return (
-                <div key={h.symbol} className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-1">
+                <div key={h.symbol} className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-1.5">
                   <div className="flex justify-between items-center">
                     <span className="text-xs font-black text-white">
                       {h.symbol} · {h.quantity} units
@@ -376,7 +595,7 @@ export const InvestApp: React.FC<InvestAppProps> = ({
                         setQtyInput(Math.max(1, h.quantity));
                         setTab('markets');
                       }}
-                      className="px-2 py-0.5 rounded-lg bg-rose-600/20 text-rose-300 border border-rose-500/40 text-[10px] font-bold cursor-pointer"
+                      className="px-2.5 py-0.5 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[10px] font-bold cursor-pointer"
                     >
                       Trade
                     </button>
@@ -384,7 +603,8 @@ export const InvestApp: React.FC<InvestAppProps> = ({
                   <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-zinc-400">
                     <span>Avg: {fmt(h.avgCost)}</span>
                     <span className={h.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                      Unreal: {h.unrealizedPnl >= 0 ? '+' : ''}{fmt(h.unrealizedPnl)}
+                      Unreal: {h.unrealizedPnl >= 0 ? '+' : ''}
+                      {fmt(h.unrealizedPnl)}
                     </span>
                     <span className={h.realizedPnl >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
                       Realized: {fmt(h.realizedPnl)}
@@ -397,12 +617,56 @@ export const InvestApp: React.FC<InvestAppProps> = ({
         </div>
       )}
 
-      {/* TAB 3: ORDER HISTORY */}
-      {!loading && tab === 'orders' && (
+      {/* TAB 3: WATCHLIST */}
+      {tab === 'watchlist' && (
+        <div className="space-y-2">
+          {watchlistAssets.length === 0 ? (
+            <div className="p-6 text-center text-xs text-zinc-500 rounded-2xl bg-zinc-950 border border-zinc-800">
+              Tap the star icon on any asset to pin it to your Watchlist.
+            </div>
+          ) : (
+            watchlistAssets.map((a) => {
+              const changePct = getChangePct(a);
+              return (
+                <div key={a.symbol} className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-black text-white">{a.symbol} · {a.name}</div>
+                    <div className="text-[10px] font-mono text-zinc-400">
+                      {a.currency === 'CAD' ? formatCAD(a.currentPrice) : formatNaira(a.currentPrice)} ({changePct >= 0 ? '+' : ''}{changePct}%)
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSymbol(a.symbol);
+                        setTab('markets');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-cyan-500 text-black font-black text-[10px] cursor-pointer"
+                    >
+                      Open Chart
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleWatchlist(a.symbol)}
+                      className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-700 cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: ORDER HISTORY */}
+      {tab === 'orders' && (
         <div className="space-y-1.5">
           {orders.length === 0 ? (
             <div className="p-6 text-center text-xs text-zinc-500 rounded-2xl bg-zinc-950 border border-zinc-800">
-              No market orders executed yet.
+              No simulated market orders executed yet.
             </div>
           ) : (
             orders.map((o) => (
@@ -421,6 +685,110 @@ export const InvestApp: React.FC<InvestAppProps> = ({
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* TAB 5: FINANCIAL & TRADING ACADEMY */}
+      {tab === 'academy' && (
+        <div className="space-y-2.5">
+          <div className="p-3 rounded-2xl bg-zinc-950 border border-emerald-500/30 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-emerald-400" />
+              <span className="text-xs font-black text-white">Market &amp; Forex Academy</span>
+            </div>
+            <span className="text-[10px] font-mono text-emerald-300">
+              {completedLessons.length}/{ACADEMY_LESSONS.length} Passed
+            </span>
+          </div>
+
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {ACADEMY_LESSONS.map((l, idx) => {
+              const done = completedLessons.includes(l.id);
+              return (
+                <button
+                  key={l.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveLessonId(l.id);
+                    setQuizChoice(null);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold shrink-0 cursor-pointer border ${
+                    activeLessonId === l.id
+                      ? 'bg-emerald-500 text-black border-emerald-400 font-black'
+                      : 'bg-zinc-950 text-zinc-300 border-zinc-800'
+                  }`}
+                >
+                  {done ? '✓ ' : ''}Lesson {idx + 1}: {l.category}
+                </button>
+              );
+            })}
+          </div>
+
+          {(() => {
+            const lesson = ACADEMY_LESSONS.find((l) => l.id === activeLessonId) || ACADEMY_LESSONS[0];
+            const isCompleted = completedLessons.includes(lesson.id);
+            return (
+              <div className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-white">{lesson.title}</span>
+                  <span className="text-[9px] font-mono text-cyan-300">{lesson.duration}</span>
+                </div>
+                <p className="text-[11px] text-zinc-300 leading-relaxed">{lesson.summary}</p>
+                <ul className="space-y-1.5 text-[10px] text-zinc-300 list-disc pl-4">
+                  {lesson.bullets.map((b, i) => (
+                    <li key={i}>{b}</li>
+                  ))}
+                </ul>
+
+                <div className="pt-2 border-t border-zinc-800 space-y-2">
+                  <div className="text-[10px] font-black text-amber-300">Quick Knowledge Check:</div>
+                  <p className="text-[11px] text-white font-semibold">{lesson.quizQuestion}</p>
+                  <div className="space-y-1.5">
+                    {lesson.quizOptions.map((opt, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setQuizChoice(idx)}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-[10px] border cursor-pointer ${
+                          quizChoice === idx
+                            ? 'bg-cyan-950/60 border-cyan-400 text-white font-bold'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={quizChoice === null}
+                    onClick={() => {
+                      if (quizChoice === lesson.correctIndex) {
+                        if (!completedLessons.includes(lesson.id)) {
+                          const next = [...completedLessons, lesson.id];
+                          setCompletedLessons(next);
+                          try {
+                            localStorage.setItem(`naija_invest_acad_${storageUid}`, JSON.stringify(next));
+                          } catch {
+                            // ignore
+                          }
+                        }
+                        onShowToast?.('Correct! Academy module marked complete.');
+                        triggerSound?.('success');
+                      } else {
+                        onShowToast?.('Not quite — review the bullet points above and try again.');
+                        triggerSound?.('alert');
+                      }
+                    }}
+                    className="w-full py-2 rounded-xl bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-black font-black text-xs cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    {isCompleted && <CheckCircle2 className="w-3.5 h-3.5" />}
+                    {isCompleted ? 'Completed (Re-check Answer)' : 'Submit Answer'}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

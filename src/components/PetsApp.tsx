@@ -4,11 +4,12 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { PawPrint, Heart, Utensils, Sparkles, Stethoscope, RefreshCw } from 'lucide-react';
+import { PawPrint, Heart, Utensils, Sparkles, Stethoscope, RefreshCw, Bed, Cookie } from 'lucide-react';
 import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { getAuthBearerHeaders } from '../services/economyService';
 import { PetViewport3D } from './PetViewport3D';
+import { PET_CATALOG, PET_CARE_SHOP, PetCareActionId, PetSpeciesCatalog } from '../data/interactivePetsCatalog';
 
 export interface PetsAppProps {
   userProfile?: UserProfile;
@@ -47,8 +48,11 @@ export const PetsApp: React.FC<PetsAppProps> = ({
   const isCanada = currentStateId === 'canada' || userProfile?.currentCountry === 'canada';
 
   const [tab, setTab] = useState<'my_pets' | 'adopt'>('my_pets');
-  const [catalog, setCatalog] = useState<any[]>([]);
-  const [pets, setPets] = useState<any[]>([]);
+  const [catalog, setCatalog] = useState<PetSpeciesCatalog[]>(PET_CATALOG);
+  const [pets, setPets] = useState<any[]>(() => {
+    const saved = (userProfile as any)?.ownedInteractivePets;
+    return Array.isArray(saved) ? saved : [];
+  });
   const [selectedPetId, setSelectedPetId] = useState<string>('');
   const [previewSpeciesId, setPreviewSpeciesId] = useState<string>('pet_boerboel');
   const [petNameInput, setPetNameInput] = useState('');
@@ -61,17 +65,32 @@ export const PetsApp: React.FC<PetsAppProps> = ({
       const resp = await fetch('/api/pets/state', { headers });
       const data = await resp.json();
       if (resp.ok && data.success) {
-        const list = Array.isArray(data.ownedPets) ? data.ownedPets : [];
-        setCatalog(Array.isArray(data.catalog) ? data.catalog : []);
-        setPets(list);
-        if (list.length > 0 && !selectedPetId) {
-          setSelectedPetId(list[0].id);
+        if (Array.isArray(data.catalog) && data.catalog.length > 0) {
+          setCatalog(data.catalog);
         }
+        const serverList = Array.isArray(data.ownedPets) ? data.ownedPets : [];
+        const localSaved = Array.isArray((userProfile as any)?.ownedInteractivePets)
+          ? (userProfile as any).ownedInteractivePets
+          : [];
+        const merged = serverList.length > 0 ? serverList : localSaved;
+        setPets(merged);
+        if (merged.length > 0 && !selectedPetId) {
+          setSelectedPetId(merged[0].id);
+        }
+      }
+    } catch {
+      // Fallback gracefully to bundled PET_CATALOG + userProfile saved pets
+      const localSaved = Array.isArray((userProfile as any)?.ownedInteractivePets)
+        ? (userProfile as any).ownedInteractivePets
+        : [];
+      setPets(localSaved);
+      if (localSaved.length > 0 && !selectedPetId) {
+        setSelectedPetId(localSaved[0].id);
       }
     } finally {
       setLoading(false);
     }
-  }, [selectedPetId]);
+  }, [selectedPetId, userProfile]);
 
   useEffect(() => {
     loadPets();
@@ -99,6 +118,8 @@ export const PetsApp: React.FC<PetsAppProps> = ({
         triggerSound?.('alert');
         return;
       }
+      const nextPets = [data.pet, ...pets.filter((p) => p.id !== data.pet.id)];
+      setPets(nextPets);
       if (data.account && userProfile && onUpdateProfile) {
         onUpdateProfile({
           ...userProfile,
@@ -108,7 +129,8 @@ export const PetsApp: React.FC<PetsAppProps> = ({
           cashNaira: data.account.cashNaira ?? 0,
           bankCAD: data.account.bankCAD,
           receipts: data.account.receipts,
-        });
+          ownedInteractivePets: nextPets,
+        } as UserProfile);
       }
       setPetNameInput('');
       setSelectedPetId(data.pet.id);
@@ -121,7 +143,7 @@ export const PetsApp: React.FC<PetsAppProps> = ({
     }
   };
 
-  const handleCare = async (action: 'feed' | 'play' | 'groom' | 'vet') => {
+  const handleCare = async (action: PetCareActionId) => {
     if (!activePet) return;
     setBusy(true);
     try {
@@ -141,6 +163,8 @@ export const PetsApp: React.FC<PetsAppProps> = ({
         triggerSound?.('alert');
         return;
       }
+      const nextPets = pets.map((p) => (p.id === data.pet.id ? data.pet : p));
+      setPets(nextPets);
       if (data.account && userProfile && onUpdateProfile) {
         onUpdateProfile({
           ...userProfile,
@@ -150,13 +174,32 @@ export const PetsApp: React.FC<PetsAppProps> = ({
           cashNaira: data.account.cashNaira ?? 0,
           bankCAD: data.account.bankCAD,
           receipts: data.account.receipts,
-        });
+          ownedInteractivePets: nextPets,
+        } as UserProfile);
       }
-      onShowToast?.(`${activePet.petName} enjoyed ${action}!`);
+      const shopItem = PET_CARE_SHOP.find((i) => i.id === action);
+      onShowToast?.(`${activePet.petName} enjoyed ${shopItem?.label || action}!`);
       triggerSound?.('coin');
       loadPets();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const getCareIcon = (id: PetCareActionId) => {
+    switch (id) {
+      case 'feed':
+        return Utensils;
+      case 'play':
+        return Heart;
+      case 'treat':
+        return Cookie;
+      case 'groom':
+        return Sparkles;
+      case 'vet':
+        return Stethoscope;
+      case 'bed':
+        return Bed;
     }
   };
 
@@ -187,25 +230,27 @@ export const PetsApp: React.FC<PetsAppProps> = ({
               tab === 'adopt' ? 'bg-orange-500 text-black font-black' : 'bg-zinc-900 text-zinc-400'
             }`}
           >
-            Adopt
+            Adopt ({catalog.length})
           </button>
         </div>
       </div>
 
-      {loading ? (
+      {loading && pets.length === 0 ? (
         <div className="py-10 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
           <RefreshCw className="w-4 h-4 animate-spin text-orange-400" /> Loading 3D Kennels...
         </div>
       ) : tab === 'my_pets' ? (
         pets.length === 0 ? (
-          <div className="p-5 rounded-2xl bg-zinc-950 border border-zinc-800 text-center space-y-2">
-            <p className="text-xs text-zinc-300 font-bold">You have not adopted a 3D pet yet.</p>
+          <div className="p-5 rounded-2xl bg-zinc-950 border border-zinc-800 text-center space-y-2.5">
+            <PawPrint className="w-8 h-8 text-orange-400 mx-auto" />
+            <p className="text-xs text-zinc-200 font-bold">You have not adopted a 3D pet yet.</p>
+            <p className="text-[11px] text-zinc-400">Adopt a guard dog, companion cat, rabbit, or African Grey parrot to care for it in interactive 3D.</p>
             <button
               type="button"
               onClick={() => setTab('adopt')}
-              className="px-4 py-2 rounded-xl bg-orange-500 text-black font-black text-xs cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-black font-black text-xs cursor-pointer"
             >
-              Browse 3D Breeds
+              Browse {catalog.length} Pet Breeds
             </button>
           </div>
         ) : (
@@ -248,38 +293,41 @@ export const PetsApp: React.FC<PetsAppProps> = ({
                         <span>{s.val}%</span>
                       </div>
                       <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-                        <div className={`h-full ${s.color}`} style={{ width: `${s.val}%` }} />
+                        <div className={`h-full ${s.color} transition-all duration-300`} style={{ width: `${s.val}%` }} />
                       </div>
                     </div>
                   ))}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { act: 'feed' as const, label: 'Feed', icon: Utensils, costNGN: 3500, costCAD: 8 },
-                    { act: 'play' as const, label: 'Play', icon: Heart, costNGN: 2000, costCAD: 5 },
-                    { act: 'groom' as const, label: 'Groom', icon: Sparkles, costNGN: 8500, costCAD: 22 },
-                    { act: 'vet' as const, label: 'Vet Check', icon: Stethoscope, costNGN: 15000, costCAD: 45 },
-                  ].map((b) => {
-                    const Icon = b.icon;
-                    const c = isCanada ? b.costCAD : b.costNGN;
-                    return (
-                      <button
-                        key={b.act}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleCare(b.act)}
-                        className="py-2 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold text-white flex items-center justify-between cursor-pointer"
-                      >
-                        <span className="flex items-center gap-1.5">
-                          <Icon className="w-3.5 h-3.5 text-orange-400" /> {b.label}
-                        </span>
-                        <span className="text-[10px] font-mono text-zinc-400">
-                          {isCanada ? formatCAD(c) : formatNaira(c)}
-                        </span>
-                      </button>
-                    );
-                  })}
+                <div>
+                  <div className="text-[10px] font-mono uppercase text-zinc-400 font-bold mb-1.5">
+                    Pet Care &amp; Supplies Shop
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {PET_CARE_SHOP.map((b) => {
+                      const Icon = getCareIcon(b.id);
+                      const c = isCanada ? b.costCAD : b.costNGN;
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleCare(b.id)}
+                          className="p-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-left cursor-pointer space-y-1 disabled:opacity-50"
+                        >
+                          <div className="flex items-center justify-between text-xs font-bold text-white">
+                            <span className="flex items-center gap-1.5">
+                              <Icon className="w-3.5 h-3.5 text-orange-400 shrink-0" /> {b.label}
+                            </span>
+                            <span className="text-[10px] font-mono text-orange-300">
+                              {isCanada ? formatCAD(c) : formatNaira(c)}
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-zinc-400 font-mono">{b.subtitle}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </>
             )}
@@ -292,7 +340,7 @@ export const PetsApp: React.FC<PetsAppProps> = ({
             type="text"
             value={petNameInput}
             onChange={(e) => setPetNameInput(e.target.value)}
-            placeholder="Custom pet name (optional)..."
+            placeholder="Custom pet name (optional, e.g. Simba)..."
             className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
           />
           <div className="space-y-2">
@@ -304,7 +352,7 @@ export const PetsApp: React.FC<PetsAppProps> = ({
                   previewSpeciesId === item.id ? 'bg-orange-950/30 border-orange-400' : 'bg-zinc-950 border-zinc-800'
                 }`}
               >
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-black text-white">{item.name}</div>
                   <div className="text-[10px] text-zinc-400">{item.trait} · {item.desc}</div>
                   <div className="text-[10px] font-mono text-orange-300 mt-0.5">
@@ -318,7 +366,7 @@ export const PetsApp: React.FC<PetsAppProps> = ({
                     e.stopPropagation();
                     handleAdopt(item.id);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-orange-500 text-black font-black text-xs cursor-pointer shrink-0"
+                  className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-black font-black text-xs cursor-pointer shrink-0 disabled:opacity-50"
                 >
                   Adopt
                 </button>

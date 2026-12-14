@@ -40,7 +40,9 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
+import { addMinorUnits, minorToMajorNumber, parseMinorString, subtractMinorUnits } from '../utils/bigMoney';
 import { auth, db, firebaseConfig, handleFirestoreError, OperationType } from '../firebase';
 import { InvestmentAsset, PropertyAsset, UserProfile, VehicleAsset } from '../types/game';
 import { SavedGameState } from '../types/saveGame';
@@ -223,6 +225,9 @@ const ALLOWED_PROFILE_CLOUD_KEYS = new Set([
   'snapUsername',
   'isSnapPlus',
   'snapPlusExpiresAt',
+  'naijaChatPlusAutoRenew',
+  'naijaChatPlusCancelled',
+  'naijaChatPlusNextBillingAt',
   'ownedLaptops',
   'activeLaptopId',
   'codingXp',
@@ -279,7 +284,7 @@ export function buildFirestoreProfilePayload(
   if (Array.isArray(clean.ownedBusinesses)) clean.ownedBusinesses = clean.ownedBusinesses.slice(0, 100);
   if (Array.isArray(clean.ownedDocuments)) clean.ownedDocuments = clean.ownedDocuments.slice(0, 100);
   if (Array.isArray(clean.savedNotes)) clean.savedNotes = clean.savedNotes.slice(0, 200);
-  if (Array.isArray(clean.ownedLaptops)) clean.ownedLaptops = clean.ownedLaptops.slice(0, 50);
+  if (Array.isArray(clean.ownedLaptops)) clean.ownedLaptops = clean.ownedLaptops.slice(0, 100);
   if (Array.isArray(clean.completedCodingChallenges)) clean.completedCodingChallenges = clean.completedCodingChallenges.slice(0, 200);
   if (Array.isArray(clean.completedCyberMissions)) clean.completedCyberMissions = clean.completedCyberMissions.slice(0, 200);
 
@@ -413,6 +418,12 @@ export function hydrateUserProfile(
     snapUsername: cloudProfile?.snapUsername ? String(cloudProfile.snapUsername) : undefined,
     isSnapPlus: ownerVerified || Boolean(cloudProfile?.isSnapPlus),
     snapPlusExpiresAt: cloudProfile?.snapPlusExpiresAt !== undefined ? Number(cloudProfile.snapPlusExpiresAt) : undefined,
+    naijaChatPlusAutoRenew:
+      cloudProfile?.naijaChatPlusAutoRenew !== undefined ? Boolean(cloudProfile.naijaChatPlusAutoRenew) : undefined,
+    naijaChatPlusCancelled:
+      cloudProfile?.naijaChatPlusCancelled !== undefined ? Boolean(cloudProfile.naijaChatPlusCancelled) : undefined,
+    naijaChatPlusNextBillingAt:
+      cloudProfile?.naijaChatPlusNextBillingAt !== undefined ? Number(cloudProfile.naijaChatPlusNextBillingAt) : undefined,
     ownedLaptops: Array.isArray(cloudProfile?.ownedLaptops) ? (cloudProfile.ownedLaptops as string[]) : [],
     activeLaptopId: cloudProfile?.activeLaptopId ? String(cloudProfile.activeLaptopId) : undefined,
     codingXp: cloudProfile?.codingXp !== undefined ? Number(cloudProfile.codingXp) : 0,
@@ -2087,4 +2098,310 @@ export async function removeOwnerBroadcastTrack(): Promise<void> {
     await Promise.all(chunksSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
   } catch {}
 }
+
+// =========================================================================
+// BILATERAL FIRESTORE TRANSFER INBOX (ATOMIC SENDER DEBIT + RECIPIENT CLAIM)
+// =========================================================================
+
+export async function resolveFirestoreRecipientByUsername(usernameInput: string): Promise<{
+  uid: string;
+  username: string;
+  usernameLower: string;
+} | null> {
+  const cleanLower = String(usernameInput || '').replace(/^@/, '').trim().toLowerCase();
+  if (!cleanLower || !/^[a-z0-9_.-]{3,24}$/.test(cleanLower)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', cleanLower));
+    if (!snap.exists()) return null;
+    const d = snap.data() as { uid?: string; username?: string; usernameLower?: string };
+    if (!d.uid) return null;
+    return {
+      uid: String(d.uid),
+      username: String(d.username || cleanLower),
+      usernameLower: String(d.usernameLower || cleanLower),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function sendTransferViaFirestoreInbox(params: {
+  txId: string;
+  senderUid: string;
+  senderUsername: string;
+  toUid: string;
+  toUsername: string;
+  currency: 'NGN' | 'CAD';
+  amountMajor: number;
+  amountMinor: string;
+  note?: string;
+}): Promise<{
+  success: boolean;
+  nextNgnKobo?: string;
+  nextCadCents?: string;
+  receipt?: import('../types/game').BankReceipt;
+  error?: string;
+}> {
+  const user = auth.currentUser;
+  if (!user || user.uid !== params.senderUid) {
+    return { success: false, error: 'Verified authentication required to transfer funds.' };
+  }
+  if (!params.toUid || params.toUid === params.senderUid) {
+    return { success: false, error: 'Cannot transfer to your own account.' };
+  }
+  const amtMinorBi = parseMinorString(params.amountMinor, 0);
+  if (amtMinorBi <= 0n) {
+    return { success: false, error: 'Transfer amount must be positive.' };
+  }
+
+  const nowStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const debitReceipt: import('../types/game').BankReceipt = {
+    id: params.txId,
+    title: `Transfer to @${params.toUsername}`,
+    category: 'transfer',
+    amount: minorToMajorNumber(amtMinorBi),
+    date: nowStr,
+    type: 'debit',
+    currency: params.currency,
+    recipientOrSender: `@${params.toUsername}`,
+    referenceNo: params.txId,
+  };
+
+  try {
+    const res = await runTransaction(db, async (tx) => {
+      const profileRef = doc(db, 'profiles', params.senderUid);
+      const inboxRef = doc(db, 'transfer_inbox', params.txId);
+      const profSnap = await tx.get(profileRef);
+      if (!profSnap.exists()) {
+        throw new Error('Sender profile not found on cloud ledger.');
+      }
+      const pData = profSnap.data() as Record<string, any>;
+      const existingReceipts = Array.isArray(pData.receipts) ? pData.receipts : [];
+      const alreadyRecorded = existingReceipts.some((r: any) => r?.referenceNo === params.txId || r?.id === params.txId);
+
+      let nextNgnKobo = typeof pData.ngnKobo === 'string' && /^\d+$/.test(pData.ngnKobo)
+        ? pData.ngnKobo
+        : (BigInt(Math.round((Number(pData.bankNaira || 0) + Number(pData.cashNaira || 0)) * 100))).toString();
+      let nextCadCents = typeof pData.cadCents === 'string' && /^\d+$/.test(pData.cadCents)
+        ? pData.cadCents
+        : (BigInt(Math.round(Number(pData.bankCAD || 0) * 100))).toString();
+
+      if (!alreadyRecorded) {
+        if (params.currency === 'CAD') {
+          const cur = parseMinorString(nextCadCents, 0);
+          if (cur < amtMinorBi) throw new Error('Insufficient CAD funds in your Canadian balance.');
+          nextCadCents = subtractMinorUnits(cur, amtMinorBi);
+        } else {
+          const cur = parseMinorString(nextNgnKobo, 0);
+          if (cur < amtMinorBi) throw new Error('Insufficient NGN funds in your Nigerian balance.');
+          nextNgnKobo = subtractMinorUnits(cur, amtMinorBi);
+        }
+      }
+
+      const nextReceipts = alreadyRecorded
+        ? existingReceipts.slice(0, 500)
+        : [debitReceipt, ...existingReceipts].slice(0, 500);
+
+      tx.update(profileRef, {
+        ngnKobo: nextNgnKobo,
+        cadCents: nextCadCents,
+        bankNaira: minorToMajorNumber(nextNgnKobo),
+        cashNaira: 0,
+        bankCAD: minorToMajorNumber(nextCadCents),
+        receipts: nextReceipts,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(inboxRef, {
+        txId: params.txId,
+        fromUid: params.senderUid,
+        fromUsername: params.senderUsername.slice(0, 32),
+        toUid: params.toUid,
+        toUsernameLower: params.toUsername.toLowerCase().slice(0, 32),
+        currency: params.currency,
+        amountMinor: amtMinorBi.toString(),
+        amountMajor: minorToMajorNumber(amtMinorBi),
+        note: String(params.note || 'Naija Pay Instant Transfer').slice(0, 160),
+        referenceNo: params.txId,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      });
+
+      return { nextNgnKobo, nextCadCents };
+    });
+
+    return {
+      success: true,
+      nextNgnKobo: res.nextNgnKobo,
+      nextCadCents: res.nextCadCents,
+      receipt: debitReceipt,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Cloud transfer failed safely; no funds deducted.',
+    };
+  }
+}
+
+export async function claimPendingTransferInboxCredits(uid: string): Promise<{
+  claimedCount: number;
+  creditedItems: Array<{
+    txId: string;
+    fromUsername: string;
+    currency: 'NGN' | 'CAD';
+    amountMajor: number;
+    amountMinor: string;
+  }>;
+  updatedProfileFields?: Partial<UserProfile>;
+}> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+    return { claimedCount: 0, creditedItems: [] };
+  }
+
+  try {
+    const q = query(
+      collection(db, 'transfer_inbox'),
+      where('toUid', '==', uid),
+      where('status', '==', 'pending'),
+      limit(25)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return { claimedCount: 0, creditedItems: [] };
+
+    const creditedItems: Array<{
+      txId: string;
+      fromUsername: string;
+      currency: 'NGN' | 'CAD';
+      amountMajor: number;
+      amountMinor: string;
+    }> = [];
+    let latestFields: Partial<UserProfile> | undefined;
+
+    for (const d of snap.docs) {
+      try {
+        const result = await runTransaction(db, async (tx) => {
+          const inboxSnap = await tx.get(d.ref);
+          if (!inboxSnap.exists()) return null;
+          const inbox = inboxSnap.data() as Record<string, any>;
+          if (inbox.status !== 'pending' || inbox.toUid !== uid) return null;
+
+          const profRef = doc(db, 'profiles', uid);
+          const profSnap = await tx.get(profRef);
+          if (!profSnap.exists()) return null;
+          const pData = profSnap.data() as Record<string, any>;
+
+          const txId = String(inbox.txId || d.id);
+          const currency: 'NGN' | 'CAD' = inbox.currency === 'CAD' ? 'CAD' : 'NGN';
+          const amtMinorBi = parseMinorString(String(inbox.amountMinor || '0'), 0);
+          const fromUsername = String(inbox.fromUsername || 'citizen');
+          const existingReceipts = Array.isArray(pData.receipts) ? pData.receipts : [];
+          const existingAlerts = Array.isArray(pData.alerts) ? pData.alerts : [];
+
+          const alreadyCredited = existingReceipts.some(
+            (r: any) => r?.referenceNo === txId || (r?.id === `RX_${txId}` && r?.type === 'credit')
+          );
+
+          let nextNgnKobo = typeof pData.ngnKobo === 'string' && /^\d+$/.test(pData.ngnKobo)
+            ? pData.ngnKobo
+            : (BigInt(Math.round((Number(pData.bankNaira || 0) + Number(pData.cashNaira || 0)) * 100))).toString();
+          let nextCadCents = typeof pData.cadCents === 'string' && /^\d+$/.test(pData.cadCents)
+            ? pData.cadCents
+            : (BigInt(Math.round(Number(pData.bankCAD || 0) * 100))).toString();
+
+          const nowStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+          const majorVal = minorToMajorNumber(amtMinorBi);
+          let nextReceipts = existingReceipts;
+          let nextAlerts = existingAlerts;
+
+          if (!alreadyCredited && amtMinorBi > 0n) {
+            if (currency === 'CAD') {
+              nextCadCents = addMinorUnits(nextCadCents, amtMinorBi);
+            } else {
+              nextNgnKobo = addMinorUnits(nextNgnKobo, amtMinorBi);
+            }
+            const creditReceipt = {
+              id: `RX_${txId}`,
+              title: `Transfer from @${fromUsername} (${String(inbox.note || 'Naija Pay')})`,
+              category: 'transfer',
+              amount: majorVal,
+              date: nowStr,
+              type: 'credit',
+              currency,
+              recipientOrSender: `@${fromUsername}`,
+              referenceNo: txId,
+            };
+            const formattedAmt = currency === 'CAD' ? `$${majorVal.toLocaleString()} CAD` : `₦${majorVal.toLocaleString()}`;
+            const creditAlert = {
+              id: `ALT_${txId}`,
+              text: `CREDIT ALERT: Received ${formattedAmt} from @${fromUsername}. Ref: ${txId}`,
+              amount: majorVal,
+              date: nowStr,
+              type: 'credit',
+              senderOrRecipient: fromUsername,
+            };
+            nextReceipts = [creditReceipt, ...existingReceipts].slice(0, 500);
+            nextAlerts = [creditAlert, ...existingAlerts].slice(0, 200);
+          }
+
+          tx.update(profRef, {
+            ngnKobo: nextNgnKobo,
+            cadCents: nextCadCents,
+            bankNaira: minorToMajorNumber(nextNgnKobo),
+            cashNaira: 0,
+            bankCAD: minorToMajorNumber(nextCadCents),
+            receipts: nextReceipts,
+            alerts: nextAlerts,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.update(d.ref, {
+            status: 'claimed',
+            claimedAt: serverTimestamp(),
+          });
+
+          return {
+            txId,
+            fromUsername,
+            currency,
+            amountMajor: majorVal,
+            amountMinor: amtMinorBi.toString(),
+            alreadyCredited,
+            fields: {
+              ngnKobo: nextNgnKobo,
+              cadCents: nextCadCents,
+              bankNaira: minorToMajorNumber(nextNgnKobo),
+              cashNaira: 0,
+              bankCAD: minorToMajorNumber(nextCadCents),
+              receipts: nextReceipts,
+              alerts: nextAlerts,
+            } as Partial<UserProfile>,
+          };
+        });
+
+        if (result) {
+          latestFields = result.fields;
+          if (!result.alreadyCredited) {
+            creditedItems.push({
+              txId: result.txId,
+              fromUsername: result.fromUsername,
+              currency: result.currency,
+              amountMajor: result.amountMajor,
+              amountMinor: result.amountMinor,
+            });
+          }
+        }
+      } catch {}
+    }
+
+    return {
+      claimedCount: creditedItems.length,
+      creditedItems,
+      updatedProfileFields: latestFields,
+    };
+  } catch {
+    return { claimedCount: 0, creditedItems: [] };
+  }
+}
+
 

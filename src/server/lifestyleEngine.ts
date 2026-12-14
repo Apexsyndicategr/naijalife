@@ -7,86 +7,21 @@ import fs from 'fs';
 import path from 'path';
 import { EconomyEngine } from './economyEngine.ts';
 import { majorToMinor } from '../utils/bigMoney.ts';
+import {
+  PET_CATALOG,
+  PET_CARE_SHOP,
+  PetCareActionId,
+  PetSpeciesCatalog,
+} from '../data/interactivePetsCatalog.ts';
+
+export { PET_CATALOG };
+
+import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog.ts';
+
+export { LAPTOP_CATALOG, type LaptopCatalogItem };
 
 // =========================================================================
-// 1. DEVICE STORE LAPTOPS & CODING / CYBERSECURITY DEFENSE CAREER
-// =========================================================================
-export interface LaptopCatalogItem {
-  id: string;
-  name: string;
-  brand: string;
-  cpu: string;
-  ram: string;
-  storage: string;
-  display: string;
-  priceNGN: number;
-  priceCAD: number;
-  color: string;
-  tier: 'Entry' | 'Creator' | 'Executive' | 'Workstation';
-  desc: string;
-}
-
-export const LAPTOP_CATALOG: LaptopCatalogItem[] = [
-  {
-    id: 'naijabook_air_14',
-    name: 'NaijaBook Air 14',
-    brand: 'NaijaTech',
-    cpu: 'N12 8-Core ARM',
-    ram: '16GB Unified',
-    storage: '512GB NVMe',
-    display: '14.2" IPS 2.4K',
-    priceNGN: 450000,
-    priceCAD: 650,
-    color: '#10b981',
-    tier: 'Entry',
-    desc: 'Featherweight anodized emerald laptop built for daily productivity & coding basics.',
-  },
-  {
-    id: 'zinox_lumina_16',
-    name: 'Zinox Lumina Pro 16',
-    brand: 'Zinox Labs',
-    cpu: 'Core Ultra 7 155H',
-    ram: '32GB DDR5',
-    storage: '1TB Gen4 SSD',
-    display: '16" OLED 120Hz',
-    priceNGN: 1250000,
-    priceCAD: 1650,
-    color: '#3b82f6',
-    tier: 'Creator',
-    desc: 'High-brightness OLED workstation tailored for Lagos developers & engineers.',
-  },
-  {
-    id: 'mapleleaf_studiobook',
-    name: 'MapleLeaf StudioBook X1',
-    brand: 'MapleTech Toronto',
-    cpu: 'M-Pro 12-Core',
-    ram: '36GB Unified',
-    storage: '2TB NVMe',
-    display: '15.3" Liquid Retina',
-    priceNGN: 2450000,
-    priceCAD: 2550,
-    color: '#ef4444',
-    tier: 'Executive',
-    desc: 'Precision milled aluminum laptop optimized for full-stack builds & telemetry.',
-  },
-  {
-    id: 'eko_quantum_ws',
-    name: 'Eko Quantum Workstation',
-    brand: 'Apex Systems',
-    cpu: 'Ryzen 9 9950HX',
-    ram: '64GB ECC',
-    storage: '4TB RAID NVMe',
-    display: '17" Mini-LED 165Hz',
-    priceNGN: 4800000,
-    priceCAD: 4950,
-    color: '#f59e0b',
-    tier: 'Workstation',
-    desc: 'Flagship security operations and parallel compile machine with dual cooling.',
-  },
-];
-
-// =========================================================================
-// 2. NAIJA RIDE (3 DISTINCT FICTIONAL COMPANIES)
+// 2. NAIJA RIDE (3 DISTINCT COMPANIES - STRICT >= 40,000 NGN MIN FARE)
 // =========================================================================
 export interface RideCompanyDef {
   id: 'ekogo' | 'swiftcab' | 'mapleride';
@@ -106,40 +41,40 @@ export const RIDE_COMPANIES: RideCompanyDef[] = [
   {
     id: 'ekogo',
     name: 'EkoGo',
-    tagline: 'Everyday Smart City Rides',
+    tagline: 'Standard City Sedan Dispatch',
     color: '#10b981',
     rating: 4.7,
-    baseNGN: 1200,
-    perUnitNGN: 380,
-    baseCAD: 6.5,
-    perUnitCAD: 1.9,
-    tierLabel: 'Value Economy',
+    baseNGN: 40000,
+    perUnitNGN: 1450,
+    baseCAD: 45,
+    perUnitCAD: 2.35,
+    tierLabel: 'Economy Sedan',
     etaMins: 4,
   },
   {
     id: 'swiftcab',
     name: 'SwiftCab',
-    tagline: 'AC Comfort & Priority Dispatch',
+    tagline: 'AC Priority Comfort Sedan',
     color: '#f59e0b',
     rating: 4.9,
-    baseNGN: 1850,
-    perUnitNGN: 470,
-    baseCAD: 9.0,
-    perUnitCAD: 2.35,
-    tierLabel: 'Comfort Sedan',
+    baseNGN: 48500,
+    perUnitNGN: 1850,
+    baseCAD: 58,
+    perUnitCAD: 2.95,
+    tierLabel: 'Comfort Class',
     etaMins: 2,
   },
   {
     id: 'mapleride',
     name: 'RoyalLux Ride',
-    tagline: 'Executive SUV Chauffeur',
+    tagline: 'Executive Armored SUV Chauffeur',
     color: '#38bdf8',
     rating: 4.95,
-    baseNGN: 3400,
-    perUnitNGN: 720,
-    baseCAD: 15.0,
-    perUnitCAD: 3.4,
-    tierLabel: 'Executive Class',
+    baseNGN: 68000,
+    perUnitNGN: 2650,
+    baseCAD: 88,
+    perUnitCAD: 4.2,
+    tierLabel: 'Executive SUV',
     etaMins: 3,
   },
 ];
@@ -153,6 +88,8 @@ export interface RideBookingRecord {
   pickup: string;
   destination: string;
   distanceKm: number;
+  trafficLabel?: string;
+  trafficMultiplier?: number;
   fareMajor: number;
   currency: 'NGN' | 'CAD';
   status: 'SEARCHING' | 'DRIVER_EN_ROUTE' | 'IN_TRANSIT' | 'COMPLETED';
@@ -160,31 +97,6 @@ export interface RideBookingRecord {
   vehiclePlate: string;
   createdAt: number;
 }
-
-// =========================================================================
-// 3. INTERACTIVE 3D PETS CATALOG
-// =========================================================================
-export interface PetSpeciesCatalog {
-  id: string;
-  name: string;
-  species: 'dog' | 'cat' | 'rabbit' | 'parrot' | 'horse';
-  priceNGN: number;
-  priceCAD: number;
-  primaryColor: string;
-  secondaryColor: string;
-  accentColor: string;
-  trait: string;
-  desc: string;
-}
-
-export const PET_CATALOG: PetSpeciesCatalog[] = [
-  { id: 'pet_boerboel', name: 'Boerboel Guard Dog', species: 'dog', priceNGN: 320000, priceCAD: 450, primaryColor: '#a16207', secondaryColor: '#451a03', accentColor: '#ef4444', trait: 'Loyal Protector', desc: 'Muscular tan mastiff built for Ikoyi & Abuja compound security.' },
-  { id: 'pet_gsd', name: 'German Shepherd', species: 'dog', priceNGN: 450000, priceCAD: 680, primaryColor: '#92400e', secondaryColor: '#18181b', accentColor: '#10b981', trait: 'Sharp Responder', desc: 'Black-and-tan working dog with upright ears and athletic posture.' },
-  { id: 'pet_husky', name: 'Siberian Husky', species: 'dog', priceNGN: 520000, priceCAD: 750, primaryColor: '#64748b', secondaryColor: '#f8fafc', accentColor: '#38bdf8', trait: 'Winter Sprinter', desc: 'Wolf-like double-coat companion adapted nicely for Toronto.' },
-  { id: 'pet_siamese', name: 'Siamese Cat', species: 'cat', priceNGN: 165000, priceCAD: 280, primaryColor: '#e7e5e4', secondaryColor: '#44403c', accentColor: '#6366f1', trait: 'Graceful Companion', desc: 'Cream coat feline with chocolate points and sapphire eyes.' },
-  { id: 'pet_rabbit', name: 'Lionhead Lop Rabbit', species: 'rabbit', priceNGN: 75000, priceCAD: 140, primaryColor: '#f5f5f4', secondaryColor: '#fda4af', accentColor: '#f43f5e', trait: 'Calm Hopper', desc: 'Fluffy long-eared bunny ideal for apartment & estate living.' },
-  { id: 'pet_parrot', name: 'African Grey Parrot', species: 'parrot', priceNGN: 240000, priceCAD: 520, primaryColor: '#71717a', secondaryColor: '#dc2626', accentColor: '#facc15', trait: 'Clever Mimic', desc: 'Intelligent silver-grey tropical bird with crimson tail feathers.' },
-];
 
 export interface OwnedPetRecord {
   id: string;
@@ -394,6 +306,8 @@ export class LifestyleEngine {
     pickup: string;
     destination: string;
     distanceKm: number;
+    trafficMultiplier?: number;
+    trafficLabel?: string;
     country: 'nigeria' | 'canada';
     economy: EconomyEngine;
     requestId?: string;
@@ -406,12 +320,16 @@ export class LifestyleEngine {
     if (params.pickup.trim().toLowerCase() === params.destination.trim().toLowerCase()) {
       return { ok: false, error: 'Pickup and destination cannot be identical.' };
     }
-    const km = Math.max(1.5, Math.min(80, Number(params.distanceKm) || 6));
+    const km = Math.max(2, Math.min(85, Number(params.distanceKm) || 8));
+    const trafficMult = Math.max(1.0, Math.min(2.0, Number(params.trafficMultiplier) || 1.0));
+    const trafficLabel = String(params.trafficLabel || 'Standard Flow').trim();
     const currency: 'NGN' | 'CAD' = params.country === 'canada' ? 'CAD' : 'NGN';
+    const rawCAD = Number(((company.baseCAD + company.perUnitCAD * km) * trafficMult).toFixed(2));
+    const rawNGN = Math.round((company.baseNGN + company.perUnitNGN * km) * trafficMult);
     const fareMajor =
       currency === 'CAD'
-        ? Number((company.baseCAD + company.perUnitCAD * km).toFixed(2))
-        : Math.round(company.baseNGN + company.perUnitNGN * km);
+        ? Math.max(45, rawCAD)
+        : Math.max(40000, rawNGN);
 
     const debit = params.economy.debitMinor({
       uid: params.uid,
@@ -435,6 +353,8 @@ export class LifestyleEngine {
       pickup: params.pickup.trim(),
       destination: params.destination.trim(),
       distanceKm: km,
+      trafficLabel,
+      trafficMultiplier: trafficMult,
       fareMajor,
       currency,
       status: 'DRIVER_EN_ROUTE',
@@ -506,21 +426,15 @@ export class LifestyleEngine {
   public carePet(params: {
     uid: string;
     petId: string;
-    action: 'feed' | 'play' | 'groom' | 'vet';
+    action: PetCareActionId;
     currency: 'NGN' | 'CAD';
     economy: EconomyEngine;
   }): { ok: boolean; error?: string; pet?: OwnedPetRecord; account?: any } {
     const pet = this.state.pets.find((p) => p.id === params.petId && p.uid === params.uid);
     if (!pet) return { ok: false, error: 'Pet not found in your care.' };
 
-    const costs: Record<string, { ngn: number; cad: number; label: string }> = {
-      feed: { ngn: 3500, cad: 8, label: 'Premium Pet Feed' },
-      play: { ngn: 2000, cad: 5, label: 'Interactive Toy & Park Session' },
-      groom: { ngn: 8500, cad: 22, label: 'Luxury Pet Grooming Spa' },
-      vet: { ngn: 15000, cad: 45, label: 'Veterinary Wellness Checkup' },
-    };
-    const cfg = costs[params.action] || costs.feed;
-    const cost = params.currency === 'CAD' ? cfg.cad : cfg.ngn;
+    const cfg = PET_CARE_SHOP.find((c) => c.id === params.action) || PET_CARE_SHOP[0];
+    const cost = params.currency === 'CAD' ? cfg.costCAD : cfg.costNGN;
     const debit = params.economy.debitMinor({
       uid: params.uid,
       currency: params.currency,
@@ -531,19 +445,17 @@ export class LifestyleEngine {
     });
     if (!debit.ok) return { ok: false, error: debit.error };
 
-    if (params.action === 'feed') {
-      pet.hunger = Math.min(100, pet.hunger + 30);
-      pet.energy = Math.min(100, pet.energy + 10);
-    } else if (params.action === 'play') {
-      pet.happiness = Math.min(100, pet.happiness + 28);
-      pet.hunger = Math.max(10, pet.hunger - 8);
-      pet.energy = Math.max(15, pet.energy - 12);
-    } else if (params.action === 'groom') {
-      pet.happiness = Math.min(100, pet.happiness + 18);
-      pet.health = Math.min(100, pet.health + 12);
-    } else if (params.action === 'vet') {
-      pet.health = 100;
-      pet.energy = Math.min(100, pet.energy + 15);
+    if (typeof cfg.effects.hunger === 'number') {
+      pet.hunger = Math.max(5, Math.min(100, pet.hunger + cfg.effects.hunger));
+    }
+    if (typeof cfg.effects.energy === 'number') {
+      pet.energy = Math.max(10, Math.min(100, pet.energy + cfg.effects.energy));
+    }
+    if (typeof cfg.effects.happiness === 'number') {
+      pet.happiness = Math.max(10, Math.min(100, pet.happiness + cfg.effects.happiness));
+    }
+    if (typeof cfg.effects.health === 'number') {
+      pet.health = cfg.effects.health >= 100 ? 100 : Math.max(10, Math.min(100, pet.health + cfg.effects.health));
     }
     pet.lastCareAt = Date.now();
     this.save();

@@ -82,9 +82,10 @@ import {
 } from './components/DeviceOptimizationLoader';
 import { ServerSyncLoader } from './components/ServerSyncLoader';
 import { auth, db } from './firebase';
-import { doc, getDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { isStrictOwnerIdentity } from './utils/authValidation';
 import {
+  claimPendingTransferInboxCredits,
   CloudGameSaveDoc,
   fetchGlobalBroadcastBlobUrl,
   GlobalBroadcastMeta,
@@ -1521,48 +1522,126 @@ export default function App() {
   // INVESTMENTS PORTFOLIO (INVESTMENT APP)
   const [investments, setInvestments] = useState<InvestmentAsset[]>(AVAILABLE_INVESTMENTS);
 
-  const applyMinorDelta = useCallback((deltaNGNMajor: number, deltaUSDMajor = 0) => {
-    const deltaKobo = majorToMinor(deltaNGNMajor);
-    setCurrentUser((prev) => {
-      if (!prev) {
+  const applyMinorDelta = useCallback(
+    (
+      deltaNGNMajor: number,
+      deltaUSDMajor = 0,
+      meta?: {
+        title?: string;
+        category?: import('./types/game').BankReceipt['category'];
+        currency?: 'NGN' | 'CAD';
+        deltaCADMajor?: number;
+        allowRentOverdraft?: boolean;
+      }
+    ) => {
+      const deltaKobo = majorToMinor(deltaNGNMajor);
+      const deltaCadCents = majorToMinor(meta?.deltaCADMajor || 0);
+      const nowStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+      const refId = `TX_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+      setCurrentUser((prev) => {
+        if (!prev) {
+          setWallet((w) => ({
+            ...w,
+            NGN: meta?.allowRentOverdraft ? w.NGN + deltaNGNMajor : Math.max(0, w.NGN + deltaNGNMajor),
+            USD: Math.max(0, w.USD + deltaUSDMajor),
+            CAD: Math.max(0, w.CAD + (meta?.deltaCADMajor || 0)),
+          }));
+          return prev;
+        }
+        const norm = ensureProfileWithMinorUnits(prev);
+        const curKobo = parseMinorString(norm.ngnKobo, 0);
+        const rawNextKobo = curKobo + deltaKobo;
+        // Ensure Firestore ngnKobo remains non-negative digits (^[0-9]+$); route rent overdraft shortfall to loanBalanceNGN if needed
+        let leaseShortfallMajor = 0;
+        let nextKoboBi = rawNextKobo;
+        if (rawNextKobo < 0n) {
+          nextKoboBi = 0n;
+          if (meta?.allowRentOverdraft) {
+            leaseShortfallMajor = minorToMajorNumber((-rawNextKobo).toString());
+          }
+        }
+        const nextKobo = nextKoboBi.toString();
+        const nextMajor = minorToMajorNumber(nextKobo);
+
+        const curCadCents = parseMinorString(norm.cadCents, 0);
+        const rawNextCad = curCadCents + deltaCadCents;
+        const nextCadCents = (rawNextCad < 0n ? 0n : rawNextCad).toString();
+        const nextCadMajor = minorToMajorNumber(nextCadCents);
+
+        const nextUSD = Math.max(0, (norm.cashUSD || 0) + deltaUSDMajor);
+
+        let nextReceipts = Array.isArray(norm.receipts) ? norm.receipts : [];
+        if (meta?.title && (deltaNGNMajor !== 0 || (meta.deltaCADMajor || 0) !== 0)) {
+          const isCadReceipt = Boolean(meta.deltaCADMajor && meta.deltaCADMajor !== 0 && deltaNGNMajor === 0);
+          const amtVal = isCadReceipt ? Math.abs(meta.deltaCADMajor || 0) : Math.abs(deltaNGNMajor);
+          const txType = (isCadReceipt ? (meta.deltaCADMajor || 0) : deltaNGNMajor) >= 0 ? 'credit' : 'debit';
+          nextReceipts = [
+            {
+              id: refId,
+              title: meta.title,
+              category: meta.category || 'general',
+              amount: amtVal,
+              date: nowStr,
+              type: txType as 'credit' | 'debit',
+              currency: isCadReceipt ? ('CAD' as const) : ('NGN' as const),
+              referenceNo: refId,
+            },
+            ...nextReceipts,
+          ].slice(0, 500);
+        }
+
         setWallet((w) => ({
           ...w,
-          NGN: Math.max(0, w.NGN + deltaNGNMajor),
-          USD: Math.max(0, w.USD + deltaUSDMajor),
+          NGN: meta?.allowRentOverdraft && rawNextKobo < 0n ? -leaseShortfallMajor : nextMajor,
+          USD: nextUSD,
+          CAD: nextCadMajor,
         }));
-        return prev;
-      }
-      const norm = ensureProfileWithMinorUnits(prev);
-      const curKobo = parseMinorString(norm.ngnKobo, 0);
-      const nextKoboBi = curKobo + deltaKobo < 0n ? 0n : curKobo + deltaKobo;
-      const nextKobo = nextKoboBi.toString();
-      const nextMajor = minorToMajorNumber(nextKobo);
-      setWallet((w) => ({
-        ...w,
-        NGN: nextMajor,
-        USD: Math.max(0, w.USD + deltaUSDMajor),
-      }));
-      const updated: UserProfile = {
-        ...norm,
-        ngnKobo: nextKobo,
-        bankNaira: nextMajor,
-        cashNaira: 0,
-      };
-      saveSession(updated);
-      if (updated.uid) {
-        syncProfileToCloud(updated.uid, {
-          ngnKobo: updated.ngnKobo,
-          bankNaira: updated.bankNaira,
+
+        const nextLoanBalance = leaseShortfallMajor > 0 ? (norm.loanBalanceNGN || 0) + leaseShortfallMajor : norm.loanBalanceNGN;
+
+        const updated: UserProfile = {
+          ...norm,
+          ngnKobo: nextKobo,
+          cadCents: nextCadCents,
+          bankNaira: nextMajor,
           cashNaira: 0,
-        }).catch(() => {});
-      }
-      return updated;
-    });
-  }, []);
+          bankCAD: nextCadMajor,
+          cashUSD: nextUSD,
+          loanBalanceNGN: nextLoanBalance,
+          receipts: nextReceipts,
+        };
+        saveSession(updated);
+        if (updated.uid) {
+          syncProfileToCloud(updated.uid, {
+            ngnKobo: updated.ngnKobo,
+            cadCents: updated.cadCents,
+            bankNaira: updated.bankNaira,
+            cashNaira: 0,
+            bankCAD: updated.bankCAD,
+            cashUSD: updated.cashUSD,
+            loanBalanceNGN: updated.loanBalanceNGN,
+            receipts: updated.receipts,
+          }).catch(() => {});
+        }
+        return updated;
+      });
+    },
+    []
+  );
 
   const handleBuyOrRentProperty = (property: PropertyAsset, mode: 'rent' | 'buy') => {
     const cost = mode === 'rent' ? property.annualRent : property.buyPrice;
-    applyMinorDelta(-cost);
+    if (wallet.NGN < cost) {
+      addLog('finance', `Insufficient funds to ${mode} ${property.title} (Requires ₦${cost.toLocaleString()}).`);
+      showToast(`Insufficient funds! Requires ₦${cost.toLocaleString()}.`);
+      triggerSound('alert');
+      return;
+    }
+    applyMinorDelta(-cost, 0, {
+      title: `${mode === 'rent' ? 'Rented' : 'Purchased'} ${property.title}`,
+      category: 'property',
+    });
     const updatedProp: PropertyAsset = {
       ...property,
       isRented: mode === 'rent',
@@ -1581,7 +1660,16 @@ export default function App() {
   };
 
   const handleBuyVehicle = (vehicle: VehicleAsset) => {
-    applyMinorDelta(-vehicle.price);
+    if (wallet.NGN < vehicle.price) {
+      addLog('finance', `Insufficient funds to buy ${vehicle.name} (Requires ₦${vehicle.price.toLocaleString()}).`);
+      showToast(`Insufficient funds! Requires ₦${vehicle.price.toLocaleString()}.`);
+      triggerSound('alert');
+      return;
+    }
+    applyMinorDelta(-vehicle.price, 0, {
+      title: `Vehicle Purchase: ${vehicle.name}`,
+      category: 'vehicle',
+    });
     const updatedVeh: VehicleAsset = { ...vehicle, isOwned: true };
     setOwnedVehicles((prev) => [...prev.filter((v) => v.id !== vehicle.id), updatedVeh]);
     setActiveVehicle(updatedVeh);
@@ -1597,13 +1685,21 @@ export default function App() {
   };
 
   const handleInvest = (assetId: string, amount: number) => {
-    setWallet((w) => ({ ...w, NGN: Math.max(0, w.NGN - amount) }));
+    if (amount <= 0 || wallet.NGN < amount) {
+      showToast('Insufficient funds for investment placement.');
+      triggerSound('alert');
+      return;
+    }
+    const targetAsset = investments.find((i) => i.id === assetId);
+    applyMinorDelta(-amount, 0, {
+      title: `Sim Portfolio Deposit: ${targetAsset?.title || 'Asset'}`,
+      category: 'investment',
+    });
     setInvestments((prev) =>
       prev.map((inv) =>
         inv.id === assetId ? { ...inv, investedAmount: inv.investedAmount + amount } : inv
       )
     );
-    const targetAsset = investments.find((i) => i.id === assetId);
     addLog('finance', `Investment: Placed ₦${amount.toLocaleString()} into ${targetAsset?.title || 'portfolio'}.`);
     triggerSound('coin');
   };
@@ -1612,7 +1708,10 @@ export default function App() {
     const inv = investments.find((i) => i.id === assetId);
     if (!inv || inv.investedAmount <= 0) return;
     const totalPayout = inv.investedAmount + inv.earnedReturns;
-    setWallet((w) => ({ ...w, NGN: w.NGN + totalPayout }));
+    applyMinorDelta(totalPayout, 0, {
+      title: `Sim Portfolio Liquidation: ${inv.title}`,
+      category: 'investment',
+    });
     setInvestments((prev) =>
       prev.map((i) => (i.id === assetId ? { ...i, investedAmount: 0, earnedReturns: 0 } : i))
     );
@@ -1781,8 +1880,12 @@ export default function App() {
               const subsidizedCost = Math.round(weeklyRent * (1 - subsidyPct / 100));
 
               if (subsidizedCost > 0) {
-                // STRICT RULE: Saturday rent is the ONLY situation allowed to create a negative bank balance (debt)!
-                setWallet((w) => ({ ...w, NGN: w.NGN - subsidizedCost }));
+                // STRICT RULE: Saturday rent is the ONLY situation allowed to create a lease overdraft
+                applyMinorDelta(-subsidizedCost, 0, {
+                  title: `Saturday Weekly Rent: ${activeHome.title}`,
+                  category: 'property',
+                  allowRentOverdraft: true,
+                });
                 addLog('lifestyle', `Saturday Weekly Rent: ₦${subsidizedCost.toLocaleString()} debited for ${activeHome.title} (Father subsidized ${subsidyPct}%).`);
                 showToast(`🏠 Saturday Rent: ₦${subsidizedCost.toLocaleString()} debited for weekly lease.`);
               } else {
@@ -1805,72 +1908,16 @@ export default function App() {
               const mult = multipliers[rank] || 1.0;
               const baseSalary = currentUser?.jobWeeklySalaryNGN || 28000;
               const weeklySalary = Math.round(baseSalary * mult);
-              setWallet((w) => ({ ...w, NGN: w.NGN + weeklySalary }));
+              applyMinorDelta(weeklySalary, 0, {
+                title: `Sunday Weekly Salary (${rank})`,
+                category: 'job',
+              });
               addLog('finance', `🗓️ Sunday Payday: Credited +₦${weeklySalary.toLocaleString()} weekly salary as ${rank}!`);
               showToast(`💼 Sunday Payday: +₦${weeklySalary.toLocaleString()} deposited to your bank!`);
               triggerSound('coin');
             }
             return nextDay;
           });
-        }
-
-        // 8:00 PM (20:00): BUSINESS DIVIDENDS PAYOUT
-        if (nextHour === 20) {
-          if (currentUser?.ownedBusinesses && currentUser.ownedBusinesses.length > 0) {
-            const totalProfit = currentUser.ownedBusinesses.reduce((sum, b) => sum + (b.dailyRevenueNGN || 0) * (b.level || 1), 0);
-            if (totalProfit > 0) {
-              setWallet((w) => ({ ...w, NGN: w.NGN + totalProfit }));
-              addLog('finance', `8:00 PM Enterprise Dividends: Credited +₦${totalProfit.toLocaleString()} daily profits from your registered businesses.`);
-              showToast(`💰 8:00 PM: Received ₦${totalProfit.toLocaleString()} daily business dividends!`);
-              triggerSound('coin');
-            }
-          }
-        }
-
-        // 8:30 PM (20:30 WAT): NAIJABET SPORTS ACCUMULATOR MATCH RESULTS SETTLEMENT (0.1% CHANCE)
-        if (nextHour === 21) {
-          try {
-            const rawSlips = localStorage.getItem('naija_life_bet_slips');
-            if (rawSlips) {
-              const slips = JSON.parse(rawSlips);
-              const pendingSlips = slips.filter((s: any) => s.status === 'PENDING');
-              if (pendingSlips.length > 0) {
-                let wonPayout = 0;
-                const updatedSlips = slips.map((s: any) => {
-                  if (s.status !== 'PENDING') return s;
-                  // Secret 0.1% winning probability (players do not know this)
-                  const won = Math.random() < 0.001;
-                  const updatedPicks = (s.picks || []).map((p: any, idx: number) => {
-                    if (won) return { ...p, isCorrect: true, result: 'WON' };
-                    // If lost, cut 1 or 2 matches
-                    const isCutMatch = idx === 0 || Math.random() < 0.35;
-                    return { ...p, isCorrect: !isCutMatch, result: isCutMatch ? 'LOST' : 'WON' };
-                  });
-                  // Ensure at least one match failed if not won
-                  if (!won && updatedPicks.length > 0 && updatedPicks.every((p: any) => p.isCorrect)) {
-                    updatedPicks[0].isCorrect = false;
-                    updatedPicks[0].result = 'LOST';
-                  }
-
-                  if (won) {
-                    wonPayout += s.potentialWin;
-                    return { ...s, status: 'WON', picks: updatedPicks };
-                  }
-                  return { ...s, status: 'LOST', picks: updatedPicks };
-                });
-                localStorage.setItem('naija_life_bet_slips', JSON.stringify(updatedSlips));
-                if (wonPayout > 0) {
-                  setWallet((w) => ({ ...w, NGN: w.NGN + wonPayout }));
-                  showToast(`🎉 8:30 PM NaijaBet Alert: BOOM! Your accumulator WON! +₦${wonPayout.toLocaleString()} credited.`);
-                  addLog('finance', `8:30 PM NaijaBet Win: Sports match results finalized. Accumulator ticket cashed out for ₦${wonPayout.toLocaleString()}.`);
-                  triggerSound('coin');
-                } else {
-                  showToast(`⚽ 8:30 PM NaijaBet: Today's matches completed. Results posted to History.`);
-                  addLog('finance', `8:30 PM NaijaBet: Today's 10 match fixtures concluded.`);
-                }
-              }
-            }
-          } catch {}
         }
 
         // NEPA POWER OUTAGE CHANCE (STATE-BASED)
@@ -1981,7 +2028,7 @@ export default function App() {
             if (asset) totalDailyYield += Math.round(asset.passiveYieldPerDayNGN / 6);
           });
           if (totalDailyYield > 0) {
-            setWallet((w) => ({ ...w, NGN: w.NGN + totalDailyYield }));
+            applyMinorDelta(totalDailyYield);
           }
         }
         return owned;
@@ -2108,7 +2155,10 @@ export default function App() {
     }
 
     // Deduct agent fee
-    setWallet((w) => ({ ...w, NGN: w.NGN - route.agentFeeNGN }));
+    applyMinorDelta(-route.agentFeeNGN, 0, {
+      title: `Unofficial Route Fee (${route.name})`,
+      category: 'travel',
+    });
 
     // Target destination country
     const targetCountry = DESTINATION_COUNTRIES.find((c) => c.id === route.destinationCountryId);
@@ -2197,9 +2247,15 @@ export default function App() {
 
     // Deduct lawyer retainer
     if (wallet.USD >= legalFeeUSD) {
-      setWallet((w) => ({ ...w, USD: w.USD - legalFeeUSD }));
+      applyMinorDelta(0, -legalFeeUSD, {
+        title: `Legalization Retainer Fee ($${legalFeeUSD})`,
+        category: 'immigration',
+      });
     } else {
-      setWallet((w) => ({ ...w, NGN: w.NGN - legalFeeNGN }));
+      applyMinorDelta(-legalFeeNGN, 0, {
+        title: `Legalization Retainer Fee`,
+        category: 'immigration',
+      });
     }
 
     // Evaluate asylum / regularization petition
@@ -2257,7 +2313,15 @@ export default function App() {
     const shiftPay = job.hourlyWage * 8;
     setEnergy((e) => Math.max(0, e - job.energyCost));
     setHunger((h) => Math.max(0, h - job.hungerCost));
-    setWallet((w) => ({ ...w, [job.currency]: w[job.currency] + shiftPay }));
+    if (job.currency === 'CAD') {
+      applyMinorDelta(0, 0, { title: `Cash Shift: ${job.title}`, category: 'job', deltaCADMajor: shiftPay });
+    } else if (job.currency === 'NGN') {
+      applyMinorDelta(shiftPay, 0, { title: `Cash Shift: ${job.title}`, category: 'job' });
+    } else if (job.currency === 'USD') {
+      applyMinorDelta(0, shiftPay);
+    } else {
+      setWallet((w) => ({ ...w, [job.currency]: w[job.currency] + shiftPay }));
+    }
     addLog(
       'career',
       `Cash Shift Done: Completed 8 hours as ${job.title} in ${internationalCountry.city}. Received cash in envelope: +${job.currencySymbol}${shiftPay} ${job.currency}.`
@@ -2291,7 +2355,15 @@ export default function App() {
     const shiftPay = job.hourlyWage * 8;
     setEnergy((e) => Math.max(0, e - job.energyCost));
     setHunger((h) => Math.max(0, h - job.hungerCost));
-    setWallet((w) => ({ ...w, [job.currency]: w[job.currency] + shiftPay }));
+    if (job.currency === 'CAD') {
+      applyMinorDelta(0, 0, { title: `Formal Shift: ${job.title}`, category: 'job', deltaCADMajor: shiftPay });
+    } else if (job.currency === 'NGN') {
+      applyMinorDelta(shiftPay, 0, { title: `Formal Shift: ${job.title}`, category: 'job' });
+    } else if (job.currency === 'USD') {
+      applyMinorDelta(0, shiftPay);
+    } else {
+      setWallet((w) => ({ ...w, [job.currency]: w[job.currency] + shiftPay }));
+    }
     addLog(
       'career',
       `Formal Shift Completed: Worked as ${job.title} in ${internationalCountry.city}! Paid directly into foreign account: +${job.currencySymbol}${shiftPay} ${job.currency}.`
@@ -2320,7 +2392,7 @@ export default function App() {
     const earned = Math.floor(Math.random() * (job.earnMax - job.earnMin + 1) + job.earnMin);
     setEnergy((e) => Math.max(0, e - job.energyCost));
     setHunger((h) => Math.max(0, h - job.hungerCost));
-    setWallet((w) => ({ ...w, NGN: w.NGN + earned }));
+    applyMinorDelta(earned, 0, { title: `Work Shift: ${job.title}`, category: 'job' });
     addLog('career', `Shift Completed: Worked as ${job.title}. Credited ₦${earned.toLocaleString()} to bank account.`);
     triggerSound('coin');
   };
@@ -2336,7 +2408,7 @@ export default function App() {
     const earned = Math.floor(Math.random() * (trade.earnMax - trade.earnMin + 1) + trade.earnMin);
     setEnergy((e) => Math.max(0, e - trade.energy));
     setHunger((h) => Math.max(0, h - 10));
-    setWallet((w) => ({ ...w, NGN: w.NGN + earned }));
+    applyMinorDelta(earned, 0, { title: `State Trade: ${trade.specialtyJob}`, category: 'job' });
     addLog('career', `State Trade Done: Executed ${trade.specialtyJob} in ${currentState.name}! Earned ₦${earned.toLocaleString()}.`);
     triggerSound('coin');
   };
@@ -2355,7 +2427,7 @@ export default function App() {
       return;
     }
 
-    setWallet((w) => ({ ...w, NGN: w.NGN - course.cost }));
+    applyMinorDelta(-course.cost, 0, { title: `Course Enrollment: ${course.title}`, category: 'education' });
     setEnergy((e) => Math.max(0, e - course.energyReq));
     setSkills((prev) => [...prev, course.id]);
     addLog('career', `Certification Achieved: Enrolled and completed ${course.title}! ${course.benefit}.`);
@@ -2525,10 +2597,18 @@ export default function App() {
     const rate = foreignCurr === 'NGN' ? 1 : fxRates[foreignCurr as keyof ForexRates];
     const nairaReceived = Math.round(amount * rate);
 
-    setWallet((w) => ({
-      ...w,
-      [foreignCurr]: w[foreignCurr] - amount,
-    }));
+    if (foreignCurr === 'NGN') {
+      applyMinorDelta(-amount, 0, { title: 'Family Remittance', category: 'transfer' });
+    } else if (foreignCurr === 'CAD') {
+      applyMinorDelta(0, 0, { title: 'Family Remittance (CAD)', category: 'transfer', deltaCADMajor: -amount });
+    } else if (foreignCurr === 'USD') {
+      applyMinorDelta(0, -amount);
+    } else {
+      setWallet((w) => ({
+        ...w,
+        [foreignCurr]: w[foreignCurr] - amount,
+      }));
+    }
 
     setFamilyHappiness((fh) => Math.min(100, fh + 20));
     setHappiness((h) => Math.min(100, h + 18));
@@ -2548,7 +2628,7 @@ export default function App() {
       return;
     }
 
-    setWallet((w) => ({ ...w, NGN: w.NGN - asset.costNGN }));
+    applyMinorDelta(-asset.costNGN, 0, { title: `Land Acquisition: ${asset.title}`, category: 'property' });
     setOwnedLandAssets((prev) => [...prev, asset.id]);
     setHappiness((h) => Math.min(100, h + 25));
 
@@ -2570,7 +2650,7 @@ export default function App() {
       triggerSound('alert');
       return;
     }
-    setWallet((w) => ({ ...w, NGN: w.NGN - fee }));
+    applyMinorDelta(-fee, 0, { title: 'NIS e-Passport Biometric Capture', category: 'immigration' });
     setPassportStatus('APPLYING');
     setPassportChecksDone(0);
     setPassportApplicationDay(gameDay);
@@ -2611,7 +2691,7 @@ export default function App() {
       triggerSound('alert');
       return;
     }
-    setWallet((w) => ({ ...w, NGN: w.NGN - 10000 }));
+    applyMinorDelta(-10000, 0, { title: 'NIS File Tracing Fee', category: 'immigration' });
     setPassportStatus('APPLYING');
     addLog('immigration', 'FILE RECOVERED: Paid ₦10,000 mobilization fee. Resumed status checking.');
     triggerSound('stamp');
@@ -2640,9 +2720,9 @@ export default function App() {
     }
 
     if (wallet.USD >= country.visaFeeUSD) {
-      setWallet((w) => ({ ...w, USD: w.USD - country.visaFeeUSD }));
+      applyMinorDelta(0, -country.visaFeeUSD, { title: `Visa Application Fee (${country.name})`, category: 'immigration' });
     } else {
-      setWallet((w) => ({ ...w, NGN: w.NGN - feeInNGN }));
+      applyMinorDelta(-feeInNGN, 0, { title: `Visa Application Fee (${country.name})`, category: 'immigration' });
     }
 
     setActiveInterviewCountry(country);
@@ -2753,9 +2833,9 @@ export default function App() {
     }
 
     if (wallet.USD >= country.flightTicketUSD) {
-      setWallet((w) => ({ ...w, USD: w.USD - country.flightTicketUSD }));
+      applyMinorDelta(0, -country.flightTicketUSD, { title: `International Flight to ${country.name}`, category: 'flight' });
     } else {
-      setWallet((w) => ({ ...w, NGN: w.NGN - ticketCostNGN }));
+      applyMinorDelta(-ticketCostNGN, 0, { title: `International Flight to ${country.name}`, category: 'flight' });
     }
 
     const nextStateId = country.id === 'canada' ? 'canada' : currentState.id;
@@ -2793,9 +2873,9 @@ export default function App() {
     }
 
     if (wallet.USD >= returnCostUSD) {
-      setWallet((w) => ({ ...w, USD: w.USD - returnCostUSD }));
+      applyMinorDelta(0, -returnCostUSD, { title: 'Return Flight to Lagos (LOS)', category: 'flight' });
     } else {
-      setWallet((w) => ({ ...w, NGN: w.NGN - returnCostNGN }));
+      applyMinorDelta(-returnCostNGN, 0, { title: 'Return Flight to Lagos (LOS)', category: 'flight' });
     }
 
     const lagosHome = resolveFullStateData('lagos');
@@ -2828,7 +2908,7 @@ export default function App() {
       return;
     }
     const resolvedTarget = resolveFullStateData(targetState.id, targetState);
-    setWallet((w) => ({ ...w, NGN: w.NGN - fare }));
+    applyMinorDelta(-fare, 0, { title: `Interstate Coach to ${targetState.name}`, category: 'travel' });
     setEnergy((e) => Math.max(10, e - 10));
     setCurrentState(resolvedTarget);
     setLocationMode('NIGERIA');
@@ -2866,7 +2946,7 @@ export default function App() {
       return;
     }
 
-    setWallet((w) => ({ ...w, NGN: w.NGN - fare }));
+    applyMinorDelta(-fare, 0, { title: `Interstate Bus: ${currentState.name} -> ${targetState.name}`, category: 'travel' });
     setEnergy((e) => Math.max(10, e - 20));
     setHunger((h) => Math.max(10, h - 25));
     setHappiness((hp) => Math.min(100, hp + 5));
@@ -2912,7 +2992,7 @@ export default function App() {
       return;
     }
 
-    setWallet((w) => ({ ...w, NGN: w.NGN - fare }));
+    applyMinorDelta(-fare, 0, { title: `Domestic Flight: ${currentState.name} -> ${targetState.name}`, category: 'flight' });
     setEnergy((e) => Math.max(10, e - 5));
     setHunger((h) => Math.max(10, h - 5));
     setHappiness((hp) => Math.min(100, hp + 15));
@@ -3557,6 +3637,40 @@ export default function App() {
         }
       }).catch(() => {});
 
+      // Claim any pending incoming Firestore transfer_inbox credits immediately upon login
+      if (hydratedProfile.uid && auth.currentUser?.emailVerified) {
+        claimPendingTransferInboxCredits(hydratedProfile.uid)
+          .then((claimed) => {
+            if (claimed.claimedCount > 0 && claimed.updatedProfileFields) {
+              setCurrentUser((prev) => {
+                if (!prev) return prev;
+                const merged = ensureProfileWithMinorUnits({
+                  ...prev,
+                  ...claimed.updatedProfileFields,
+                });
+                setWallet((w) => ({
+                  ...w,
+                  NGN: minorToMajorNumber(merged.ngnKobo || '0'),
+                  CAD: minorToMajorNumber(merged.cadCents || '0'),
+                }));
+                saveSession(merged);
+                syncEconomyAccount(merged).catch(() => {});
+                return merged;
+              });
+              const first = claimed.creditedItems[0];
+              if (first) {
+                const fmt =
+                  first.currency === 'CAD'
+                    ? `$${first.amountMajor.toLocaleString()} CAD`
+                    : `₦${first.amountMajor.toLocaleString()}`;
+                showToast(`🔔 Received ${fmt} transfer from @${first.fromUsername}!`);
+                triggerSound('coin');
+              }
+            }
+          })
+          .catch(() => {});
+      }
+
       const activeStateId = (
         (needsOneTimeNigeriaReturn ? originalBirthId : cloudSave?.saveData?.currentStateId) ||
         hydratedProfile?.lastLocationStateId ||
@@ -3707,7 +3821,57 @@ export default function App() {
     };
   }, [currentUser?.username, currentUser?.uid, showToast, triggerSound]);
 
-  // Periodic automatic cloud sync + real-time suspension enforcement every 25 seconds
+  // Live Firestore transfer_inbox listener so incoming player-to-player transfers credit instantly across devices
+  useEffect(() => {
+    const uid = currentUser?.uid;
+    if (!uid || !auth.currentUser?.emailVerified) return;
+    const q = query(
+      collection(db, 'transfer_inbox'),
+      where('toUid', '==', uid),
+      where('status', '==', 'pending'),
+      limit(10)
+    );
+    const unsubInbox = onSnapshot(
+      q,
+      (snap) => {
+        if (snap.empty) return;
+        claimPendingTransferInboxCredits(uid)
+          .then((claimed) => {
+            if (claimed.claimedCount > 0 && claimed.updatedProfileFields) {
+              setCurrentUser((prev) => {
+                if (!prev) return prev;
+                const merged = ensureProfileWithMinorUnits({
+                  ...prev,
+                  ...claimed.updatedProfileFields,
+                });
+                setWallet((w) => ({
+                  ...w,
+                  NGN: minorToMajorNumber(merged.ngnKobo || '0'),
+                  CAD: minorToMajorNumber(merged.cadCents || '0'),
+                }));
+                saveSession(merged);
+                syncEconomyAccount(merged).catch(() => {});
+                return merged;
+              });
+              for (const item of claimed.creditedItems) {
+                const fmt =
+                  item.currency === 'CAD'
+                    ? `$${item.amountMajor.toLocaleString()} CAD`
+                    : `₦${item.amountMajor.toLocaleString()}`;
+                showToast(`🔔 CREDIT ALERT: Received ${fmt} from @${item.fromUsername}!`);
+                addLog('finance', `Incoming Transfer: Received +${fmt} from @${item.fromUsername} (Ref: ${item.txId})`);
+              }
+              triggerSound('coin');
+            }
+          })
+          .catch(() => {});
+      },
+      () => {}
+    );
+    return () => unsubInbox();
+  }, [currentUser?.uid, showToast, addLog, triggerSound]);
+
+  // Periodic automatic cloud sync + real-time suspension enforcement + inbox sweep every 25 seconds
   useEffect(() => {
     if (!currentUser) return;
     const interval = setInterval(async () => {
@@ -3723,6 +3887,7 @@ export default function App() {
             showToast('Session ended: Account suspended by administration.');
             return;
           }
+          await claimPendingTransferInboxCredits(auth.currentUser.uid).catch(() => {});
         }
       } catch {}
       persistLatestUserState();

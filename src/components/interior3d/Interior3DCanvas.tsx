@@ -25,9 +25,453 @@ function createPropMesh(spec: InteractivePropSpec, accentHex: number): THREE.Gro
   const g = new THREE.Group();
   const baseMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.55, metalness: 0.12 });
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.7 });
+  const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x3b2314, roughness: 0.62 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.25 });
-  const brightMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+  const glossyBlackMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.14, metalness: 0.4 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.18, metalness: 0.88 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.22, metalness: 0.85 });
+  const brightMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.5, transparent: true, opacity: 0.72 });
+
+  const finalize = () => {
+    g.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
+    return g;
+  };
+
+  // Bespoke 3D geometry for all 25 Buy-Mode furniture items
+  const fid = spec.furnitureId;
+  if (fid === 'liv_ps5_disc') {
+    // Sleek walnut & obsidian media stand
+    const stand = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.46, 0.56), darkWoodMat);
+    stand.position.y = 0.23;
+    const standTop = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.05, 0.6), glossyBlackMat);
+    standTop.position.y = 0.48;
+    // PS5 circular black base stand
+    const psBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.17, 0.03, 20), glossyBlackMat);
+    psBase.position.set(-0.34, 0.52, 0);
+    // Glossy black central core
+    const psCore = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.52, 0.34), glossyBlackMat);
+    psCore.position.set(-0.34, 0.79, 0);
+    // Iconic sculpted white outer plates + Disc Drive bulge on right face
+    const plateL = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.55, 0.36), brightMat);
+    plateL.position.set(-0.41, 0.8, 0);
+    const plateR = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.55, 0.36), brightMat);
+    plateR.position.set(-0.265, 0.8, 0.01);
+    const discDrive = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.035, 16), brightMat);
+    discDrive.rotation.z = Math.PI / 2;
+    discDrive.position.set(-0.24, 0.66, 0.04);
+    // Dual glowing PS5 Cobalt-Blue LED light strips
+    const psGlowMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, emissive: 0x2563eb, emissiveIntensity: 1.4 });
+    const stripL = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.46, 0.025), psGlowMat);
+    stripL.position.set(-0.39, 0.81, 0.165);
+    const stripR = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.46, 0.025), psGlowMat);
+    stripR.position.set(-0.29, 0.81, 0.165);
+    // Two DualSense Wireless Controllers resting beside the console
+    const addDualSense = (cx: number, cz: number, rot: number) => {
+      const ctrl = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.035, 0.095), brightMat);
+      const gripL = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.035, 0.11), brightMat);
+      gripL.position.set(-0.07, -0.005, 0.035);
+      gripL.rotation.y = 0.25;
+      const gripR = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.035, 0.11), brightMat);
+      gripR.position.set(0.07, -0.005, 0.035);
+      gripR.rotation.y = -0.25;
+      const touchpad = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.038, 0.045), darkMat);
+      touchpad.position.set(0, 0.005, -0.01);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.01, 0.01), psGlowMat);
+      bar.position.set(0, 0.022, -0.035);
+      ctrl.add(body, gripL, gripR, touchpad, bar);
+      ctrl.position.set(cx, 0.525, cz);
+      ctrl.rotation.y = rot;
+      return ctrl;
+    };
+    // Companion 4K Gaming Display mounted behind console
+    const tvPanel = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.65, 0.05), glossyBlackMat);
+    tvPanel.position.set(0.14, 1.04, -0.18);
+    const tvScreen = new THREE.Mesh(
+      new THREE.BoxGeometry(1.08, 0.58, 0.055),
+      new THREE.MeshStandardMaterial({ color: 0x16a34a, emissive: 0x15803d, emissiveIntensity: 0.42 })
+    );
+    tvScreen.position.set(0.14, 1.04, -0.175);
+    g.add(stand, standTop, psBase, psCore, plateL, plateR, discDrive, stripL, stripR, addDualSense(0.08, 0.14, 0.2), addDualSense(0.36, 0.12, -0.25), tvPanel, tvScreen);
+    return finalize();
+  }
+
+  if (fid === 'liv_gaming_pc') {
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.07, 0.78), glossyBlackMat);
+    desk.position.y = 0.75;
+    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.75, 0.72), darkMat);
+    legL.position.set(-0.76, 0.375, 0);
+    const legR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.75, 0.72), darkMat);
+    legR.position.set(0.76, 0.375, 0);
+    const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.44, 0.05), darkMat);
+    monitor.position.set(-0.18, 1.12, -0.16);
+    const rgbMat = new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x9333ea, emissiveIntensity: 0.9 });
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(0.89, 0.38, 0.056), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.55 }));
+    screen.position.set(-0.18, 1.12, -0.155);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.52, 0.48), glossyBlackMat);
+    tower.position.set(0.55, 1.05, -0.05);
+    const towerGlass = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.44, 0.4), glassMat);
+    towerGlass.position.set(0.41, 1.05, -0.05);
+    const rgbStrip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.42, 0.05), rgbMat);
+    rgbStrip.position.set(0.42, 1.05, 0.12);
+    const kb = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.025, 0.16), rgbMat);
+    kb.position.set(-0.2, 0.8, 0.14);
+    g.add(desk, legL, legR, monitor, screen, tower, towerGlass, rgbStrip, kb);
+    return finalize();
+  }
+
+  if (fid === 'liv_oled_tv') {
+    const consoleBase = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.44, 0.48), darkWoodMat);
+    consoleBase.position.y = 0.22;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.16, 0.05), glossyBlackMat);
+    panel.position.set(0, 1.24, -0.08);
+    const oled = new THREE.Mesh(
+      new THREE.BoxGeometry(1.98, 1.09, 0.056),
+      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0369a1, emissiveIntensity: 0.5 })
+    );
+    oled.position.set(0, 1.24, -0.075);
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.3, 0.08), chromeMat);
+    neck.position.set(0, 0.58, -0.08);
+    g.add(consoleBase, neck, panel, oled);
+    return finalize();
+  }
+
+  if (fid === 'liv_leather_sofa') {
+    const leatherMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.38, metalness: 0.08 });
+    const mainSeat = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.42, 0.98), leatherMat);
+    mainSeat.position.set(0, 0.24, -0.12);
+    const chaise = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.42, 0.72), leatherMat);
+    chaise.position.set(0.75, 0.24, 0.68);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.78, 0.24), leatherMat);
+    back.position.set(0, 0.56, -0.5);
+    const armL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.58, 0.98), leatherMat);
+    armL.position.set(-1.12, 0.44, -0.12);
+    const coffeeTbl = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.06, 0.55), glassMat);
+    coffeeTbl.position.set(-0.35, 0.36, 0.65);
+    g.add(mainSeat, chaise, back, armL, coffeeTbl);
+    return finalize();
+  }
+
+  if (fid === 'liv_soundbar') {
+    const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.36, 0.42), darkWoodMat);
+    shelf.position.y = 0.18;
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.1, 0.14), glossyBlackMat);
+    bar.position.set(0, 0.42, 0.05);
+    const sub = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.44, 0.36), glossyBlackMat);
+    sub.position.set(-0.98, 0.22, 0);
+    const woofer = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 18), chromeMat);
+    woofer.rotation.x = Math.PI / 2;
+    woofer.position.set(-0.98, 0.22, 0.18);
+    g.add(shelf, bar, sub, woofer);
+    return finalize();
+  }
+
+  if (fid === 'liv_chandelier') {
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.9, 10), goldMat);
+    rod.position.y = 2.75;
+    const ringOuter = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.035, 10, 28), goldMat);
+    ringOuter.rotation.x = Math.PI / 2;
+    ringOuter.position.y = 2.28;
+    const ringInner = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.03, 10, 24), goldMat);
+    ringInner.rotation.x = Math.PI / 2;
+    ringInner.position.y = 2.08;
+    const crystalMat = new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfef08a, emissiveIntensity: 0.95, roughness: 0.1 });
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const drop = new THREE.Mesh(new THREE.OctahedronGeometry(0.075), crystalMat);
+      drop.position.set(Math.cos(a) * 0.55, 2.16, Math.sin(a) * 0.55);
+      g.add(drop);
+    }
+    g.add(rod, ringOuter, ringInner);
+    return finalize();
+  }
+
+  if (fid === 'kit_fridge_double') {
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.72 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.06, 2.05, 0.84), steelMat);
+    body.position.y = 1.03;
+    const seamV = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.38, 0.86), darkMat);
+    seamV.position.set(0, 1.36, 0);
+    const seamH = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.03, 0.86), darkMat);
+    seamH.position.set(0, 0.66, 0);
+    const handleL = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.72, 10), chromeMat);
+    handleL.position.set(-0.08, 1.35, 0.45);
+    const handleR = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.72, 10), chromeMat);
+    handleR.position.set(0.08, 1.35, 0.45);
+    const dispenser = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.34, 0.04), glossyBlackMat);
+    dispenser.position.set(-0.28, 1.36, 0.42);
+    g.add(body, seamV, seamH, handleL, handleR, dispenser);
+    return finalize();
+  }
+
+  if (fid === 'kit_smart_cooker') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.9, 0.8), chromeMat);
+    body.position.y = 0.45;
+    const cooktop = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.06, 0.82), glossyBlackMat);
+    cooktop.position.y = 0.93;
+    const ovenGlass = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.44, 0.04), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.35 }));
+    ovenGlass.position.set(0, 0.44, 0.4);
+    for (const bx of [-0.36, 0.36]) {
+      for (const bz of [-0.2, 0.2]) {
+        const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.14, 0.04, 14), darkMat);
+        burner.position.set(bx, 0.98, bz);
+        g.add(burner);
+      }
+    }
+    g.add(body, cooktop, ovenGlass);
+    return finalize();
+  }
+
+  if (fid === 'kit_yam_pounder') {
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.76, 0.65), woodMat);
+    counter.position.y = 0.38;
+    const motorBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.22, 18), chromeMat);
+    motorBase.position.y = 0.87;
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.17, 0.28, 18), brightMat);
+    bowl.position.y = 1.12;
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.06, 18), glassMat);
+    lid.position.y = 1.29;
+    g.add(counter, motorBase, bowl, lid);
+    return finalize();
+  }
+
+  if (fid === 'kit_microwave') {
+    const stand = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.78, 0.62), darkWoodMat);
+    stand.position.y = 0.39;
+    const shell = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.38, 0.44), glossyBlackMat);
+    shell.position.y = 0.97;
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.3, 0.03), glassMat);
+    door.position.set(-0.08, 0.97, 0.22);
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.02), new THREE.MeshStandardMaterial({ color: 0x34d399, emissive: 0x10b981, emissiveIntensity: 0.9 }));
+    led.position.set(0.24, 1.07, 0.22);
+    g.add(stand, shell, door, led);
+    return finalize();
+  }
+
+  if (fid === 'kit_marble_island') {
+    const marbleMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.18, metalness: 0.06 });
+    const island = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.92, 1.05), marbleMat);
+    island.position.y = 0.46;
+    const top = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.08, 1.18), brightMat);
+    top.position.y = 0.95;
+    for (const sx of [-0.65, 0.65]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.18, 0.62, 12), chromeMat);
+      pole.position.set(sx, 0.31, 0.72);
+      const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.08, 16), darkMat);
+      cushion.position.set(sx, 0.65, 0.72);
+      g.add(pole, cushion);
+    }
+    g.add(island, top);
+    return finalize();
+  }
+
+  if (fid === 'bath_jacuzzi') {
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.56, 1.45), woodMat);
+    deck.position.y = 0.28;
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.08, 1.28), brightMat);
+    rim.position.y = 0.59;
+    const water = new THREE.Mesh(
+      new THREE.BoxGeometry(1.62, 0.06, 1.02),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.4, transparent: true, opacity: 0.85 })
+    );
+    water.position.y = 0.61;
+    const faucet = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.3, 12), chromeMat);
+    faucet.position.set(0, 0.72, -0.58);
+    g.add(deck, rim, water, faucet);
+    return finalize();
+  }
+
+  if (fid === 'bath_rain_shower') {
+    const tray = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.14, 1.36), brightMat);
+    tray.position.y = 0.07;
+    const glassA = new THREE.Mesh(new THREE.BoxGeometry(1.36, 2.15, 0.05), glassMat);
+    glassA.position.set(0, 1.14, 0.65);
+    const glassB = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.15, 1.36), glassMat);
+    glassB.position.set(-0.65, 1.14, 0);
+    const rainHead = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.05, 0.45), chromeMat);
+    rainHead.position.set(0, 2.18, -0.15);
+    g.add(tray, glassA, glassB, rainHead);
+    return finalize();
+  }
+
+  if (fid === 'bath_smart_toilet') {
+    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.42, 18), brightMat);
+    pedestal.position.y = 0.21;
+    const bowl = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.56), brightMat);
+    bowl.position.set(0, 0.44, 0.06);
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.52), glossyBlackMat);
+    lid.position.set(0, 0.54, 0.05);
+    const tank = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.42, 0.2), brightMat);
+    tank.position.set(0, 0.65, -0.22);
+    g.add(pedestal, bowl, lid, tank);
+    return finalize();
+  }
+
+  if (fid === 'bath_egyptian_towels') {
+    const bathMat = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 0.62), new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.9 }));
+    bathMat.position.y = 0.02;
+    const barL = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.95, 10), chromeMat);
+    barL.position.set(-0.35, 0.48, -0.2);
+    const barR = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.95, 10), chromeMat);
+    barR.position.set(0.35, 0.48, -0.2);
+    const towel = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 0.09), new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.85 }));
+    towel.position.set(0, 0.72, -0.2);
+    g.add(bathMat, barL, barR, towel);
+    return finalize();
+  }
+
+  if (fid === 'room_king_bed') {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.36, 2.15), darkWoodMat);
+    frame.position.y = 0.2;
+    const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.28, 0.3, 1.98), brightMat);
+    mattress.position.y = 0.5;
+    const duvet = new THREE.Mesh(new THREE.BoxGeometry(2.32, 0.32, 1.32), new THREE.MeshStandardMaterial({ color: 0x065f46, roughness: 0.65 }));
+    duvet.position.set(0, 0.52, 0.34);
+    const headboard = new THREE.Mesh(new THREE.BoxGeometry(2.48, 1.32, 0.2), goldMat);
+    headboard.position.set(0, 0.68, -1.0);
+    const pillowL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.14, 0.42), brightMat);
+    pillowL.position.set(-0.55, 0.72, -0.68);
+    const pillowR = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.14, 0.42), brightMat);
+    pillowR.position.set(0.55, 0.72, -0.68);
+    g.add(frame, mattress, duvet, headboard, pillowL, pillowR);
+    return finalize();
+  }
+
+  if (fid === 'room_inverter_ac') {
+    const casing = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.36, 0.28), brightMat);
+    casing.position.y = 2.18;
+    const louver = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.06, 0.12), darkMat);
+    louver.position.set(0, 2.02, 0.12);
+    const display = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.02), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.0 }));
+    display.position.set(0.42, 2.18, 0.15);
+    g.add(casing, louver, display);
+    return finalize();
+  }
+
+  if (fid === 'room_wardrobe') {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1.96, 2.2, 0.8), darkWoodMat);
+    box.position.y = 1.1;
+    const mirrorL = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.0, 0.04), glassMat);
+    mirrorL.position.set(-0.47, 1.1, 0.41);
+    const mirrorR = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.0, 0.04), glassMat);
+    mirrorR.position.set(0.47, 1.1, 0.41);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.04, 0.05), chromeMat);
+    trim.position.set(0, 1.1, 0.41);
+    g.add(box, mirrorL, mirrorR, trim);
+    return finalize();
+  }
+
+  if (fid === 'room_persian_rug') {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.03, 1.75), new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.92 }));
+    base.position.y = 0.016;
+    const border = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.034, 1.28), new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.88 }));
+    border.position.y = 0.018;
+    const medallion = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.038, 0.62), new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.88 }));
+    medallion.position.y = 0.02;
+    g.add(base, border, medallion);
+    return finalize();
+  }
+
+  if (fid === 'comf_pure_inverter') {
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.82, 0.52), darkMat);
+    rack.position.y = 0.41;
+    const inverter = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.72, 0.26), new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3, metalness: 0.4 }));
+    inverter.position.set(0, 1.38, -0.05);
+    const lcd = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.03), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 0.9 }));
+    lcd.position.set(0, 1.46, 0.09);
+    g.add(rack, inverter, lcd);
+    return finalize();
+  }
+
+  if (fid === 'comf_solar_array') {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.62, 0.65), chromeMat);
+    frame.position.y = 0.31;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.06, 1.05), new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.2, metalness: 0.6 }));
+    panel.position.y = 0.78;
+    panel.rotation.x = 0.36;
+    g.add(frame, panel);
+    return finalize();
+  }
+
+  if (fid === 'comf_generator_mikano') {
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.95, 1.18, 1.02), new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.35, metalness: 0.35 }));
+    canopy.position.y = 0.65;
+    const skid = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.14, 1.08), darkMat);
+    skid.position.y = 0.07;
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.48, 12), chromeMat);
+    exhaust.position.set(0.65, 1.44, 0);
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.65, 1.05), darkMat);
+    grille.position.set(-0.35, 0.68, 0);
+    g.add(canopy, skid, exhaust, grille);
+    return finalize();
+  }
+
+  if (fid === 'comf_massage_chair') {
+    const shell = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.78, 1.25), new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.35 }));
+    shell.position.y = 0.42;
+    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.92, 0.35), glossyBlackMat);
+    backrest.position.set(0, 0.88, -0.45);
+    backrest.rotation.x = -0.35;
+    const footrest = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.32, 0.44), glossyBlackMat);
+    footrest.position.set(0, 0.3, 0.66);
+    g.add(shell, backrest, footrest);
+    return finalize();
+  }
+
+  if (fid === 'comf_treadmill_gym') {
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.2, 1.96), glossyBlackMat);
+    deck.position.y = 0.12;
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.21, 1.65), darkMat);
+    belt.position.set(0, 0.13, 0.1);
+    const postL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.18, 0.1), chromeMat);
+    postL.position.set(-0.44, 0.68, -0.82);
+    const postR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.18, 0.1), chromeMat);
+    postR.position.set(0.44, 0.68, -0.82);
+    const consoleHead = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.26, 0.32), new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 }));
+    consoleHead.position.set(0, 1.28, -0.78);
+    g.add(deck, belt, postL, postR, consoleHead);
+    return finalize();
+  }
+
+  if (fid === 'comf_herman_miller') {
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 0.1, 16), chromeMat);
+    base.position.y = 0.05;
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.42, 10), chromeMat);
+    stem.position.y = 0.28;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.08, 0.58), glossyBlackMat);
+    seat.position.y = 0.52;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.72, 0.07), darkMat);
+    back.position.set(0, 0.9, -0.26);
+    g.add(base, stem, seat, back);
+    return finalize();
+  }
+
+  if (fid === 'lux_steinway_piano') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.28, 1.55), glossyBlackMat);
+    body.position.set(0, 0.78, -0.1);
+    const goldTrim = new THREE.Mesh(new THREE.BoxGeometry(1.79, 0.05, 1.59), goldMat);
+    goldTrim.position.set(0, 0.93, -0.1);
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.05, 1.35), glossyBlackMat);
+    lid.position.set(0, 1.18, -0.15);
+    lid.rotation.z = 0.32;
+    const keys = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.06, 0.32), brightMat);
+    keys.position.set(0, 0.78, 0.74);
+    for (const [lx, lz] of [[-0.75, -0.7], [0.75, -0.7], [-0.75, 0.65], [0.75, 0.65]]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.04, 0.75, 10), goldMat);
+      leg.position.set(lx, 0.38, lz);
+      g.add(leg);
+    }
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.46, 0.38), glossyBlackMat);
+    bench.position.set(0, 0.23, 1.25);
+    g.add(body, goldTrim, lid, keys, bench);
+    return finalize();
+  }
 
   const t = spec.propMeshType;
   if (t === 'door') {
@@ -35,7 +479,7 @@ function createPropMesh(spec: InteractivePropSpec, accentHex: number): THREE.Gro
     frame.position.y = 1.28;
     const leaf = new THREE.Mesh(new THREE.BoxGeometry(1.45, 2.4, 0.16), baseMat);
     leaf.position.y = 1.22;
-    const handle = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.9, roughness: 0.2 }));
+    const handle = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), goldMat);
     handle.position.set(0.5, 1.1, -0.1);
     g.add(frame, leaf, handle);
   } else if (t === 'bed') {
@@ -176,13 +620,7 @@ function createPropMesh(spec: InteractivePropSpec, accentHex: number): THREE.Gro
     g.add(plinth, body, cabin);
   }
 
-  g.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
-    }
-  });
-  return g;
+  return finalize();
 }
 
 export const Interior3DCanvas: React.FC<Interior3DCanvasProps> = ({

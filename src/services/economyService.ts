@@ -89,12 +89,37 @@ export async function syncEconomyAccount(profile: Partial<UserProfile>): Promise
   }
 }
 
+export async function lookupBankRecipient(identifier: string): Promise<{
+  found: boolean;
+  uid?: string;
+  username?: string;
+  walletAccountNumber?: string;
+}> {
+  const clean = String(identifier || '').replace(/^@/, '').trim();
+  if (!clean) return { found: false };
+  try {
+    const headers = await getAuthBearerHeaders();
+    const resp = await fetch(`/api/bank/lookup?identifier=${encodeURIComponent(clean)}`, { headers });
+    if (!resp.ok) return { found: false };
+    const data = await resp.json();
+    return {
+      found: Boolean(data?.found),
+      uid: data?.uid,
+      username: data?.username,
+      walletAccountNumber: data?.walletAccountNumber,
+    };
+  } catch {
+    return { found: false };
+  }
+}
+
 export async function executeServerTransfer(params: {
   senderUsername: string;
   recipientIdentifier: string;
   amount: number | string;
   currency: 'NGN' | 'CAD';
   note?: string;
+  txId?: string;
 }): Promise<{
   success: boolean;
   message?: string;
@@ -110,7 +135,7 @@ export async function executeServerTransfer(params: {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        requestId: createRequestId('tx'),
+        requestId: params.txId || createRequestId('tx'),
         ...params,
       }),
     });
@@ -287,6 +312,7 @@ export interface CanadaVisaApplicationPayload {
   intendedDuration: string;
   employmentStatus: string;
   financialInfo: string;
+  targetProvince?: string;
 }
 
 export async function applyCanadaVisaServer(payload: CanadaVisaApplicationPayload): Promise<{

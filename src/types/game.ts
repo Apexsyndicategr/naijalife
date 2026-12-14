@@ -89,7 +89,21 @@ export interface HouseLayoutData {
 
 export interface UserDocument {
   id: string;
-  type: 'passport' | 'visa' | 'study_permit' | 'work_permit' | 'pr_card' | 'citizenship' | 'police_clearance' | 'medical_exam' | 'yellow_card' | 'nin_slip';
+  type:
+    | 'passport'
+    | 'visa'
+    | 'study_permit'
+    | 'work_permit'
+    | 'residence_permit'
+    | 'pr_card'
+    | 'citizenship'
+    | 'police_clearance'
+    | 'medical_exam'
+    | 'yellow_card'
+    | 'nin_slip'
+    | 'bank_statement'
+    | 'travel_ticket'
+    | 'other_travel_doc';
   title: string;
   country: 'Canada' | 'General' | 'Nigeria';
   documentNumber: string;
@@ -109,7 +123,7 @@ export interface UserDocument {
 export interface BankReceipt {
   id: string;
   title: string;
-  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle';
+  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle';
   amount: number;
   date: string;
   type: 'debit' | 'credit';
@@ -195,6 +209,9 @@ export interface UserProfile {
   snapUsername?: string;
   isSnapPlus?: boolean;
   snapPlusExpiresAt?: number;
+  naijaChatPlusAutoRenew?: boolean;
+  naijaChatPlusCancelled?: boolean;
+  naijaChatPlusNextBillingAt?: number;
   ownedLaptops?: string[];
   activeLaptopId?: string;
   codingXp?: number;
