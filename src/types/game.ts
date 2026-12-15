@@ -123,7 +123,7 @@ export interface UserDocument {
 export interface BankReceipt {
   id: string;
   title: string;
-  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle';
+  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle' | 'street_encounter';
   amount: number;
   date: string;
   type: 'debit' | 'credit';
@@ -286,6 +286,9 @@ export interface LocationPOI {
   buildingIcon?: string;
   comingSoon?: boolean;
   floorsCount?: number;
+  constructionCompletesAt?: number;
+  isPlayerBuilt?: boolean;
+  ownerUsername?: string;
   actions?: {
     label: string;
     cost?: number;

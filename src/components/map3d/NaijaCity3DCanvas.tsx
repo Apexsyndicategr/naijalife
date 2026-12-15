@@ -23,6 +23,12 @@ import {
   createWeatherAndTimeSystem,
   WeatherAndTimeController,
 } from './weatherAndTimeSystem';
+import { ActiveWorldEncounterNode } from '../../types/streetEncounters';
+import {
+  buildStreetEncounter3DLayer,
+  getEncounterPinAccent,
+  StreetEncounter3DHandle,
+} from './streetEncounter3D';
 
 export interface HomePOIEntry extends LocationPOI {
   isPrimaryHome?: boolean;
@@ -31,6 +37,7 @@ export interface HomePOIEntry extends LocationPOI {
 
 export interface NaijaCity3DHandle {
   flyToPercent: (xPct: number, yPct: number, targetDistance?: number) => void;
+  flyToWorld: (worldX: number, worldZ: number, targetDistance?: number) => void;
   zoomByFactor: (factor: number) => void;
   resetAerialView: () => void;
 }
@@ -48,6 +55,8 @@ export interface NaijaCity3DCanvasProps {
   trafficLevelId: string;
   reduceShadows?: boolean;
   isModalBlocking?: boolean;
+  streetEncounters?: ActiveWorldEncounterNode[];
+  onEncounterClick?: (encounter: ActiveWorldEncounterNode) => void;
   onLocationClick: (loc: LocationPOI, homeProp?: PropertyAsset) => void;
   onAirportClick: () => void;
   onZoomPercentChange?: (pct: number) => void;
@@ -104,6 +113,8 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
       trafficLevelId,
       reduceShadows = false,
       isModalBlocking = false,
+      streetEncounters = [],
+      onEncounterClick,
       onLocationClick,
       onAirportClick,
       onZoomPercentChange,
@@ -113,6 +124,7 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
     const mountRef = useRef<HTMLDivElement | null>(null);
     const markerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const specialMarkerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+    const encounterMarkerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const [hoveredId, setHoveredId] = useState<string | null>(null);
 
     // Live mutable refs so RAF loop always reads fresh state without re-creating WebGL context
@@ -126,6 +138,10 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
     isCanadaRef.current = activeStateId === 'canada';
     const isModalBlockingRef = useRef<boolean>(isModalBlocking);
     isModalBlockingRef.current = isModalBlocking;
+    const streetEncountersRef = useRef<ActiveWorldEncounterNode[]>(streetEncounters);
+    streetEncountersRef.current = streetEncounters;
+    const onEncounterClickRef = useRef(onEncounterClick);
+    onEncounterClickRef.current = onEncounterClick;
     const onLocationClickRef = useRef(onLocationClick);
     onLocationClickRef.current = onLocationClick;
     const onAirportClickRef = useRef(onAirportClick);
@@ -151,6 +167,14 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
           active: true,
           targetX: w.x,
           targetZ: w.z,
+          distance: targetDistance,
+        };
+      },
+      flyToWorld: (worldX: number, worldZ: number, targetDistance = 68) => {
+        flyGoalRef.current = {
+          active: true,
+          targetX: worldX,
+          targetZ: worldZ,
           distance: targetDistance,
         };
       },
@@ -274,6 +298,9 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
       scene: THREE.Scene;
       mats: CityMaterialSet;
       cityGroup: THREE.Group;
+      encounterGroup: THREE.Group;
+      encounterHandle: StreetEncounter3DHandle | null;
+      encounterHitMeshes: THREE.Object3D[];
       buildingEntries: BuiltPOIEntry[];
       infraHandle: CityInfrastructureHandle | null;
       buildingBuilder: CityBuildingBuilder;
@@ -352,17 +379,23 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
       const cityGroup = new THREE.Group();
       scene.add(cityGroup);
 
+      const encounterGroup = new THREE.Group();
+      scene.add(encounterGroup);
+
       sceneObjectsRef.current = {
         scene,
         mats,
         cityGroup,
+        encounterGroup,
+        encounterHandle: null,
+        encounterHitMeshes: [],
         buildingEntries: [],
         infraHandle: null,
         buildingBuilder,
         hitMeshes: [],
       };
 
-      // Raycasting for 3D building hover & click (only when pointer didn't pan)
+      // Raycasting for 3D building + street encounter hover & click (only when pointer didn't pan)
       const raycaster = new THREE.Raycaster();
       const ndc = new THREE.Vector2();
       let downPos = { x: 0, y: 0 };
@@ -379,6 +412,20 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
         ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(ndc, camera);
+
+        const encHits = raycaster.intersectObjects(sceneObjectsRef.current.encounterHitMeshes, false);
+        if (encHits.length > 0) {
+          const ud = encHits[0].object.userData;
+          if (ud?.encounterId) {
+            if (activePointerHoverId !== ud.encounterId) {
+              activePointerHoverId = ud.encounterId;
+              setHoveredId(ud.encounterId);
+            }
+            renderer.domElement.style.cursor = 'pointer';
+            return;
+          }
+        }
+
         const hits = raycaster.intersectObjects(sceneObjectsRef.current.hitMeshes, false);
         if (hits.length > 0) {
           const ud = hits[0].object.userData;
@@ -415,6 +462,16 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
         ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(ndc, camera);
+
+        const encHits = raycaster.intersectObjects(sceneObjectsRef.current.encounterHitMeshes, false);
+        if (encHits.length > 0) {
+          const ud = encHits[0].object.userData;
+          if (ud?.encounter) {
+            onEncounterClickRef.current?.(ud.encounter as ActiveWorldEncounterNode);
+            return;
+          }
+        }
+
         const hits = raycaster.intersectObjects(sceneObjectsRef.current.hitMeshes, false);
         if (hits.length > 0) {
           const ud = hits[0].object.userData;
@@ -540,6 +597,9 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
         if (sObj?.infraHandle) {
           sObj.infraHandle.update(elapsed, dt, trafficFactor, nightFactor, windFactor);
         }
+        if (sObj?.encounterHandle) {
+          sObj.encounterHandle.update(elapsed, nightFactor);
+        }
 
         // Project 3D coordinates cleanly onto compact screen pins (zero React state churn!)
         const viewW = renderer.domElement.clientWidth || window.innerWidth;
@@ -587,6 +647,27 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
           el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
         }
 
+        const encList = streetEncountersRef.current;
+        for (let i = 0; i < encList.length; i++) {
+          const enc = encList[i];
+          const el = encounterMarkerRefs.current.get(enc.instanceId);
+          if (!el) continue;
+          projVec.set(enc.worldX, 4.6, enc.worldZ);
+          projVec.project(camera);
+          if (projVec.z > 1 || projVec.z < -1) {
+            el.style.display = 'none';
+            continue;
+          }
+          const sx = (projVec.x * 0.5 + 0.5) * viewW;
+          const sy = (-projVec.y * 0.5 + 0.5) * viewH;
+          if (sx < -90 || sx > viewW + 90 || sy < -60 || sy > viewH + 60) {
+            el.style.display = 'none';
+            continue;
+          }
+          el.style.display = 'flex';
+          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        }
+
         renderer.render(scene, camera);
       };
 
@@ -602,6 +683,9 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
         weatherAndTime.dispose();
         if (sceneObjectsRef.current?.infraHandle) {
           sceneObjectsRef.current.infraHandle.dispose();
+        }
+        if (sceneObjectsRef.current?.encounterHandle) {
+          sceneObjectsRef.current.encounterHandle.dispose();
         }
         buildingBuilder.dispose();
         mats.dispose();
@@ -688,6 +772,33 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
       sObj.cityGroup.add(infra.group);
       sObj.hitMeshes.push(infra.airportHitMesh);
     }, [activeStateId, locations, homeLocations, reduceShadows]);
+
+    // =========================================================================
+    // REBUILD DYNAMIC 3D STREET ENCOUNTERS INDEPENDENTLY OF BUILDINGS
+    // =========================================================================
+    useEffect(() => {
+      const sObj = sceneObjectsRef.current;
+      if (!sObj) return;
+
+      while (sObj.encounterGroup.children.length > 0) {
+        sObj.encounterGroup.remove(sObj.encounterGroup.children[0]);
+      }
+      if (sObj.encounterHandle) {
+        sObj.encounterHandle.dispose();
+        sObj.encounterHandle = null;
+      }
+      sObj.encounterHitMeshes = [];
+
+      if (streetEncounters.length === 0) return;
+
+      const handle = buildStreetEncounter3DLayer({
+        encounters: streetEncounters,
+        reduceShadows,
+      });
+      sObj.encounterHandle = handle;
+      sObj.encounterGroup.add(handle.group);
+      sObj.encounterHitMeshes = handle.hitMeshes;
+    }, [streetEncounters, reduceShadows]);
 
     return (
       <div className="absolute inset-0 overflow-hidden select-none">
@@ -794,6 +905,49 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
                   <span className="max-w-[160px] truncate">
                     {isHov || showLocationNames ? sp.label : sp.shortLabel}
                   </span>
+                </button>
+              </div>
+            );
+          })}
+
+          {/* Interactive 3D Street Encounter Markers */}
+          {streetEncounters.map((enc) => {
+            const accent = getEncounterPinAccent(enc.category);
+            const isHov = hoveredId === enc.instanceId;
+            return (
+              <div
+                key={`enc3d-${enc.instanceId}`}
+                ref={(el) => {
+                  if (el) encounterMarkerRefs.current.set(enc.instanceId, el);
+                  else encounterMarkerRefs.current.delete(enc.instanceId);
+                }}
+                style={{ display: 'none', willChange: 'transform' }}
+                className="absolute top-0 left-0 flex-col items-center pointer-events-auto"
+              >
+                <button
+                  type="button"
+                  onMouseEnter={() => setHoveredId(enc.instanceId)}
+                  onMouseLeave={() => setHoveredId((prev) => (prev === enc.instanceId ? null : prev))}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEncounterClick?.(enc);
+                  }}
+                  title={enc.title}
+                  className={`interactive-pin px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1.5 shadow-lg transition-transform cursor-pointer ${accent.bgClass} ${
+                    isHov ? 'scale-110 ring-2 ring-white/80' : 'hover:scale-105'
+                  }`}
+                  style={{
+                    borderColor: accent.borderHex,
+                    boxShadow: `0 4px 12px rgba(0,0,0,0.65), 0 0 12px ${accent.glowRgba}`,
+                  }}
+                >
+                  <span className="text-xs leading-none">{accent.emoji}</span>
+                  <span className="whitespace-nowrap">{enc.shortTag}</span>
+                  {enc.isSharedWorldEvent && (
+                    <span className="px-1 py-0.5 rounded bg-white/15 text-[9px] uppercase tracking-wide">
+                      Live
+                    </span>
+                  )}
                 </button>
               </div>
             );

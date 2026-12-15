@@ -5,6 +5,11 @@
 
 import { auth } from '../firebase';
 import { BankReceipt, UserDocument, UserProfile } from '../types/game';
+import {
+  EncounterResolutionPayload,
+  SharedWorldStreetEvent,
+  StreetProgressionState,
+} from '../types/streetEncounters';
 
 export function createRequestId(prefix = 'req'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -340,5 +345,68 @@ export async function applyCanadaVisaServer(payload: CanadaVisaApplicationPayloa
     return data;
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : 'Network error submitting application' };
+  }
+}
+
+export async function fetchStreetEncountersState(stateId: string): Promise<{
+  success: boolean;
+  authenticated?: boolean;
+  progression?: StreetProgressionState;
+  sharedEvent?: SharedWorldStreetEvent;
+  error?: string;
+}> {
+  try {
+    const headers = await getAuthBearerHeaders();
+    const resp = await fetch(`/api/encounters/state?stateId=${encodeURIComponent(stateId)}`, { headers });
+    const data = await resp.json();
+    if (!resp.ok) return { success: false, error: data.error || 'Failed to fetch street encounters state' };
+    return data;
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function resolveStreetEncounterServer(payload: EncounterResolutionPayload): Promise<{
+  success: boolean;
+  duplicate?: boolean;
+  progression?: StreetProgressionState;
+  account?: any;
+  receipt?: BankReceipt;
+  error?: string;
+}> {
+  try {
+    const headers = await getAuthBearerHeaders();
+    if (!headers.Authorization) {
+      return { success: false, error: 'Offline / unauthenticated session' };
+    }
+    const resp = await fetch('/api/encounters/resolve', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok) return { success: false, error: data.error || 'Street transaction declined by server.' };
+    return data;
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function joinSharedStreetEvent(params: {
+  stateId: string;
+  username?: string;
+}): Promise<{ success: boolean; sharedEvent?: SharedWorldStreetEvent }> {
+  try {
+    const headers = await getAuthBearerHeaders();
+    const resp = await fetch('/api/encounters/world-event/join', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await resp.json();
+    if (!resp.ok) return { success: false };
+    return data;
+  } catch {
+    return { success: false };
   }
 }

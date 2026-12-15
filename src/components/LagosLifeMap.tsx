@@ -105,6 +105,20 @@ import { getStoredUsers } from './AuthPortal';
 import { DeviceOptimizationProfile } from './DeviceOptimizationLoader';
 import { InFlightSimulationOverlay } from './InFlightSimulationOverlay';
 import { InterstateBusSimulationOverlay } from './InterstateBusSimulationOverlay';
+import {
+  ActiveWorldEncounterNode,
+  EncounterResolutionPayload,
+  SharedWorldStreetEvent,
+  StreetProgressionState,
+} from '../types/streetEncounters';
+import {
+  generateWorldEncounterNodes,
+  getDefaultStreetProgression,
+  getStreetRankTitle,
+} from '../utils/streetEncounterEngine';
+import { joinSharedStreetEvent } from '../services/economyService';
+import { StreetEncounterOverlay } from './StreetEncounterOverlay';
+import { getEncounterPinAccent } from './map3d/streetEncounter3D';
 
 export interface LagosLifeMapProps {
   userProfile: UserProfile;
@@ -163,6 +177,10 @@ export interface LagosLifeMapProps {
   cloudSyncStatus?: 'synced' | 'syncing' | 'conflict' | 'offline';
   onTriggerCloudSync?: () => Promise<void> | void;
   onOwnerResetAllProgress?: (freshOwnerProfile: UserProfile) => void;
+  streetProgression?: StreetProgressionState;
+  sharedStreetEvent?: SharedWorldStreetEvent | null;
+  onResolveStreetEncounter?: (payload: EncounterResolutionPayload) => Promise<{ ok: boolean; error?: string }>;
+  onAcquireDealershipVehicle?: (vehicle: VehicleAsset, updatedAccount?: any) => void;
 }
 
 export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
@@ -205,7 +223,12 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   cloudSyncStatus = 'synced',
   onTriggerCloudSync,
   onOwnerResetAllProgress,
+  streetProgression: streetProgressionProp,
+  onAcquireDealershipVehicle,
+  sharedStreetEvent = null,
+  onResolveStreetEncounter,
 }) => {
+  const streetProgression = streetProgressionProp || getDefaultStreetProgression();
   const effectiveNGN = minorToMajorNumber(parseMinorString(userProfile?.ngnKobo, moneyNGN));
   const effectiveCAD = minorToMajorNumber(parseMinorString(userProfile?.cadCents, userProfile?.bankCAD || 0));
   const hasOwnedLaptop = (userProfile?.ownedLaptops?.length || 0) > 0;
@@ -278,6 +301,12 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   const [isBuyModeOpen, setIsBuyModeOpen] = useState<boolean>(false);
   const [isAirportModalOpen, setIsAirportModalOpen] = useState<boolean>(false);
   const [airportModalTab, setAirportModalTab] = useState<'domestic' | 'international'>('domestic');
+  const [worldEncounters, setWorldEncounters] = useState<ActiveWorldEncounterNode[]>([]);
+  const [activeEncounter, setActiveEncounter] = useState<ActiveWorldEncounterNode | null>(null);
+  const [isStreetHubOpen, setIsStreetHubOpen] = useState<boolean>(false);
+  const [isEncounterSubmitting, setIsEncounterSubmitting] = useState<boolean>(false);
+  const [delayDismissedUntil, setDelayDismissedUntil] = useState<number>(0);
+  const [delayNowMs, setDelayNowMs] = useState<number>(() => Date.now());
   const [selectedFlightStateId, setSelectedFlightStateId] = useState<string>('fct');
   const [selectedAirlineId, setSelectedAirlineId] = useState<string>('air_peace');
   const [selectedCabinClass, setSelectedCabinClass] = useState<FlightCabinClass>('economy');
@@ -390,6 +419,29 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
 
   // Commute Transport Modal state (when player clicks building to travel to it)
   const [pendingCommuteTarget, setPendingCommuteTarget] = useState<LocationPOI | null>(null);
+  const [playerSchools, setPlayerSchools] = useState<any[]>([]);
+  const [playerDealerships, setPlayerDealerships] = useState<any[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadWorldBusinesses = async () => {
+      try {
+        const [schRes, dlrRes] = await Promise.all([
+          fetch('/api/schools/state').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch('/api/dealerships/state').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        if (!active) return;
+        if (schRes?.schools) setPlayerSchools(schRes.schools);
+        if (dlrRes?.dealerships) setPlayerDealerships(dlrRes.dealerships);
+      } catch {}
+    };
+    loadWorldBusinesses();
+    const timer = setInterval(loadWorldBusinesses, 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [activeStateId, isPhoneOpen]);
 
   // Active in-flight live simulation state (30s domestic, 60s international)
   const [activeFlightSimulation, setActiveFlightSimulation] = useState<{
@@ -757,7 +809,43 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   }, []);
 
   const displayedStateName = previewState ? previewState.name : currentState?.name || 'Lagos';
-  const activeStateLocations = useMemo(() => getStateLocations(activeStateId), [activeStateId]);
+  const activeStateLocations = useMemo(() => {
+    const base = getStateLocations(activeStateId);
+    const normState = activeStateId.toLowerCase();
+    const dynamicSchools: LocationPOI[] = (playerSchools || [])
+      .filter((s) => String(s.stateId || '').toLowerCase() === normState)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        type: s.poiType === 'university' ? 'university' : 'school',
+        tagLabel:
+          s.status === 'UNDER_CONSTRUCTION'
+            ? `UNDER CONSTRUCTION (${s.schoolTypeName})`
+            : `${s.schoolTypeName} · @${s.ownerUsername}`,
+        x: Number(s.x) || 44,
+        y: Number(s.y) || 40,
+        desc: s.motto || 'Player-founded academic institution',
+        floorsCount: s.floorsCount || 2,
+        constructionCompletesAt: s.status === 'UNDER_CONSTRUCTION' ? Number(s.completesAt) : undefined,
+        isPlayerBuilt: true,
+        ownerUsername: s.ownerUsername,
+      }));
+    const dynamicDealers: LocationPOI[] = (playerDealerships || [])
+      .filter((d) => String(d.stateId || '').toLowerCase() === normState)
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        type: 'dealership',
+        tagLabel: `AUTO DEALERSHIP · @${d.ownerUsername}`,
+        x: Number(d.x) || 64,
+        y: Number(d.y) || 44,
+        desc: `${d.tagline} (${(d.inventory || []).filter((v: any) => v.status === 'AVAILABLE').length} cars on lot)`,
+        floorsCount: d.floorsCount || 2,
+        isPlayerBuilt: true,
+        ownerUsername: d.ownerUsername,
+      }));
+    return [...base, ...dynamicSchools, ...dynamicDealers];
+  }, [activeStateId, playerSchools, playerDealerships]);
   const stateLandmarks = useMemo(() => getStateLandmarks(activeStateId), [activeStateId]);
 
   // Locations filtered by category and search
@@ -936,6 +1024,59 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
       try { bc?.close(); } catch {}
     };
   }, [activeStateId]);
+
+  // Location, weather, and time-of-day aware Random Street Encounters spawner
+  useEffect(() => {
+    if (previewState) {
+      setWorldEncounters([]);
+      return;
+    }
+
+    const syncNodes = (forceInitial = false) => {
+      setWorldEncounters((prev) =>
+        generateWorldEncounterNodes({
+          existingNodes: prev,
+          stateId: activeStateId,
+          stateName: displayedStateName,
+          locations: activeStateLocations,
+          homeLocations: activeHomeLocations,
+          weather: liveWeather,
+          progression: streetProgression,
+          sharedEvent: sharedStreetEvent,
+          maxNodes: 4,
+          forceImmediate: forceInitial,
+        })
+      );
+    };
+
+    syncNodes(true);
+    const timer = setInterval(() => syncNodes(false), 22_000);
+    return () => clearInterval(timer);
+  }, [
+    previewState,
+    activeStateId,
+    displayedStateName,
+    activeStateLocations,
+    activeHomeLocations,
+    liveWeather?.weatherType,
+    liveWeather?.isDay,
+    sharedStreetEvent?.eventId,
+    sharedStreetEvent?.participants?.length,
+  ]);
+
+  // Optional brief street delay timer tick
+  useEffect(() => {
+    if (!streetProgression.activeDelayUntil || streetProgression.activeDelayUntil <= Date.now()) return;
+    const t = setInterval(() => setDelayNowMs(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [streetProgression.activeDelayUntil]);
+
+  const activeDelaySecsLeft =
+    streetProgression.activeDelayUntil &&
+    streetProgression.activeDelayUntil > delayNowMs &&
+    streetProgression.activeDelayUntil !== delayDismissedUntil
+      ? Math.ceil((streetProgression.activeDelayUntil - delayNowMs) / 1000)
+      : 0;
 
   return (
     <div
@@ -1383,12 +1524,23 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           isPhoneOpen ||
           isBuyModeOpen ||
           isAirportModalOpen ||
+          isStreetHubOpen ||
+          Boolean(activeEncounter) ||
           Boolean(pendingCommuteTarget) ||
           Boolean(travelBookingModalState) ||
           Boolean(activeInteriorLocation) ||
           Boolean(activeFlightSimulation) ||
           Boolean(activeBusSimulation)
         }
+        streetEncounters={worldEncounters}
+        onEncounterClick={(enc) => {
+          if (previewState) {
+            onShowToast(`Travel to ${previewState.name} first to interact with street encounters there!`);
+            return;
+          }
+          setActiveEncounter(enc);
+          triggerSound?.('coin');
+        }}
         onLocationClick={(loc, homeProp) => {
           if (homeProp && onSelectActiveHome) {
             onSelectActiveHome(homeProp);
@@ -1602,7 +1754,22 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           </span>
         </button>
 
-        {/* 7. PHONE BUTTON (SLEEK TILTED SMARTPHONE GRAPHIC MATCHING REFERENCE PHOTO) */}
+        {/* 7. STREET ENCOUNTERS HUB BUTTON */}
+        <button
+          type="button"
+          onClick={() => setIsStreetHubOpen((v) => !v)}
+          className="relative flex flex-col items-center gap-0.5 text-zinc-300 hover:text-emerald-300 transition-colors cursor-pointer group"
+          title="Street Encounters, Live Events & Contacts"
+        >
+          <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-emerald-950/85 border border-emerald-500/50 flex items-center justify-center">
+            <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-300" />
+          </div>
+          <span className="text-[8px] sm:text-[9px] font-bold text-emerald-300 whitespace-nowrap">
+            Street ({worldEncounters.length})
+          </span>
+        </button>
+
+        {/* 8. PHONE BUTTON (SLEEK TILTED SMARTPHONE GRAPHIC MATCHING REFERENCE PHOTO) */}
         <button
           type="button"
           onClick={() => setIsPhoneOpen(true)}
@@ -1616,6 +1783,172 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           <span className="w-2 h-2 rounded-full bg-emerald-400 absolute -top-1 -right-1 ring-2 ring-zinc-950 animate-ping" />
         </button>
       </div>
+
+      {/* =========================================================================
+          OPTIONAL DISMISSIBLE BRIEF STREET DELAY BANNER
+          ========================================================================= */}
+      {activeDelaySecsLeft > 0 && (
+        <div className="fixed top-28 left-1/2 -translate-x-1/2 z-40 px-3.5 py-2 rounded-xl bg-amber-950/95 border border-amber-500/70 text-amber-200 text-xs font-bold shadow-xl flex items-center gap-3">
+          <span>⏳ {streetProgression.activeDelayReason || 'Short street delay'} ({activeDelaySecsLeft}s)</span>
+          <button
+            type="button"
+            onClick={() => setDelayDismissedUntil(streetProgression.activeDelayUntil || 0)}
+            className="text-amber-300 hover:text-white cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* =========================================================================
+          STREET ENCOUNTERS & CONTACTS DRAWER
+          ========================================================================= */}
+      {isStreetHubOpen && (
+        <div className="fixed inset-0 z-45 bg-black/70 flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl overflow-hidden text-white">
+            <div className="px-4 py-3 bg-zinc-900 border-b border-zinc-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-black text-white flex items-center gap-2">
+                  <Footprints className="w-4 h-4 text-emerald-400" />
+                  Street Encounters & Contacts — {displayedStateName}
+                </h3>
+                <p className="text-[11px] text-zinc-400">
+                  Rank: <strong className="text-emerald-300">{getStreetRankTitle(streetProgression.streetReputation, activeStateId === 'canada')}</strong> · Rep {streetProgression.streetReputation} · Charisma {streetProgression.charisma}
+                  {activeStateId !== 'canada' ? ` · Pidgin ${streetProgression.pidginFluency}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsStreetHubOpen(false)}
+                className="w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4 max-h-[70vh] overflow-y-auto">
+              {/* Shared World Event Banner */}
+              {sharedStreetEvent && sharedStreetEvent.stateId === activeStateId && (
+                <div className="rounded-xl bg-purple-950/40 border border-purple-700/70 p-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[10px] font-black uppercase text-purple-300">Live Shared World Event</div>
+                    <div className="text-sm font-bold text-white">{sharedStreetEvent.title}</div>
+                    <div className="text-xs text-zinc-300">
+                      {sharedStreetEvent.zoneLabel} · {sharedStreetEvent.participants.length} joined
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await joinSharedStreetEvent({
+                        stateId: activeStateId,
+                        username: userProfile?.username || 'Citizen',
+                      });
+                      const matching = worldEncounters.find((e) => e.isSharedWorldEvent);
+                      setIsStreetHubOpen(false);
+                      if (matching) {
+                        map3dRef.current?.flyToWorld(matching.worldX, matching.worldZ, 64);
+                        setActiveEncounter(matching);
+                      } else {
+                        map3dRef.current?.flyToWorld(sharedStreetEvent.worldX, sharedStreetEvent.worldZ, 64);
+                        onShowToast(`Joined ${sharedStreetEvent.title}!`);
+                      }
+                    }}
+                    className="px-3 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-black text-xs shrink-0 cursor-pointer"
+                  >
+                    Join Event
+                  </button>
+                </div>
+              )}
+
+              {/* Active 3D Encounters on Map */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold uppercase text-zinc-400">
+                  Active Street Scenes Nearby ({worldEncounters.length})
+                </div>
+                {worldEncounters.length === 0 ? (
+                  <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-3 text-xs text-zinc-400">
+                    The streets are calm right now. New encounters spawn naturally based on location, weather, and time of day.
+                  </div>
+                ) : (
+                  worldEncounters.map((enc) => {
+                    const accent = getEncounterPinAccent(enc.category);
+                    return (
+                      <div
+                        key={enc.instanceId}
+                        className="rounded-xl bg-zinc-900 border border-zinc-800 p-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-xl shrink-0">{accent.emoji}</span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-black text-white truncate">{enc.title}</div>
+                            <div className="text-[11px] text-zinc-400 truncate">
+                              {enc.npcName} · {enc.zoneLabel}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsStreetHubOpen(false);
+                              map3dRef.current?.flyToWorld(enc.worldX, enc.worldZ, 64);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 cursor-pointer"
+                          >
+                            Locate
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsStreetHubOpen(false);
+                              setActiveEncounter(enc);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black cursor-pointer"
+                          >
+                            Interact
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Remembered NPC Contacts */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold uppercase text-zinc-400">
+                  Street Contacts & Memory ({Object.keys(streetProgression.npcMemories).length})
+                </div>
+                {Object.values(streetProgression.npcMemories).length === 0 ? (
+                  <div className="text-xs text-zinc-500">
+                    Interact with citizens on the 3D city map to build friendships, favors, and NPC memory.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {Object.values(streetProgression.npcMemories)
+                      .sort((a, b) => b.bond - a.bond)
+                      .map((mem) => (
+                        <div
+                          key={mem.npcId}
+                          className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-white">{mem.name}</span>
+                            <span className={mem.isFriend ? 'text-emerald-400 font-bold' : 'text-zinc-400'}>
+                              {mem.isFriend ? 'Friend' : `Bond ${mem.bond}`}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-zinc-400">{mem.role} · Met {mem.metCount}x</div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* =========================================================================
           AIRPORT TERMINAL MODAL (DOMESTIC REAL FARES + INTERNATIONAL CORRIDORS)
@@ -2401,7 +2734,33 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
               </button>
             </div>
 
-            {pendingCommuteTarget.type === 'home' ? (
+            {pendingCommuteTarget.constructionCompletesAt &&
+            pendingCommuteTarget.constructionCompletesAt > Date.now() ? (
+              <div className="space-y-3">
+                <div className="p-3.5 rounded-2xl bg-amber-950/60 border border-amber-500/40 space-y-1.5">
+                  <div className="text-xs font-black text-amber-300">
+                    Campus Construction in Progress
+                  </div>
+                  <p className="text-xs text-zinc-300">
+                    Contractors are finishing this 3D school building. It will open for tours, lectures, and student enrollment in{' '}
+                    <span className="font-mono font-bold text-white">
+                      {Math.max(1, Math.ceil((pendingCommuteTarget.constructionCompletesAt - Date.now()) / 1000))}s
+                    </span>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingCommuteTarget(null);
+                    setPhoneInitialApp('my_school');
+                    setIsPhoneOpen(true);
+                  }}
+                  className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs cursor-pointer"
+                >
+                  Track Live Build Timer in My School App
+                </button>
+              </div>
+            ) : pendingCommuteTarget.type === 'home' ? (
               <div className="space-y-3">
                 <p className="text-xs text-zinc-300">
                   Step inside your private 3D residence to rest, cook, change clothes, store items, or decorate rooms.
@@ -2469,6 +2828,10 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
               app === 'bank' ? 'banking' : app === 'properties' ? 'houses' : app;
             setPhoneInitialApp(mappedApp);
             setIsPhoneOpen(true);
+          }}
+          onOpenLaptopOS={() => {
+            setActiveInteriorLocation(null);
+            setIsLaptopOpen(true);
           }}
           onShowToast={onShowToast}
           triggerSound={triggerSound}
@@ -2598,6 +2961,12 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           setIsPhoneOpen(false);
           setIsLaptopOpen(true);
         }}
+        onAcquireDealershipVehicle={onAcquireDealershipVehicle}
+        onFlyToMapCoord={(x, y, name) => {
+          setIsPhoneOpen(false);
+          map3dRef.current?.flyToPercent(x, y, 76);
+          onShowToast(`Located ${name} on 3D aerial city map!`);
+        }}
         initialApp={phoneInitialApp}
         onInterstateTravel={(targetState, fare) => {
           // Bus fallback
@@ -2622,6 +2991,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
         userProfile={userProfile}
         currentStateId={currentState.id}
         onUpdateProfile={onUpdateUserProfile}
+        onUpdateStats={onUpdateStats}
         onShowToast={onShowToast}
         triggerSound={triggerSound}
       />
@@ -2684,6 +3054,40 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
             setActiveBusSimulation(null);
             onShowToast(`🎉 Arrived safely in ${destinationState.name} State terminal via Interstate Coach (-${formatNaira(fare)})!`);
             triggerSound?.('success');
+          }}
+        />
+      )}
+
+      {/* =========================================================================
+          ACTIVE RANDOM STREET ENCOUNTER OVERLAY
+          ========================================================================= */}
+      {activeEncounter && (
+        <StreetEncounterOverlay
+          encounter={activeEncounter}
+          progression={streetProgression}
+          userProfile={userProfile}
+          ownedVehicles={ownedVehicles}
+          energy={energy}
+          health={health}
+          balanceNGN={effectiveNGN}
+          balanceCAD={effectiveCAD}
+          isSubmitting={isEncounterSubmitting}
+          onClose={() => setActiveEncounter(null)}
+          onResolve={async (payload) => {
+            if (!onResolveStreetEncounter) {
+              setActiveEncounter(null);
+              return { ok: true };
+            }
+            setIsEncounterSubmitting(true);
+            try {
+              const res = await onResolveStreetEncounter(payload);
+              if (res.ok) {
+                setWorldEncounters((prev) => prev.filter((item) => item.instanceId !== activeEncounter.instanceId));
+              }
+              return res;
+            } finally {
+              setIsEncounterSubmitting(false);
+            }
           }}
         />
       )}

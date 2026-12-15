@@ -79,6 +79,8 @@ interface AuthPortalProps {
   initialVerificationEmail?: string | null;
   initialGoogleCompletionEmail?: string | null;
   initialSuspendedReason?: string | null;
+  initialMode?: 'login' | 'signup' | 'forgot';
+  onBackToHome?: () => void;
 }
 
 export const STORAGE_USERS_KEY = 'naija_life_citizens_v20_clean';
@@ -264,7 +266,7 @@ function buildStarterProfile(params: {
       {
         id: 'alrt_start',
         text: `Welcome to Naija Life! Assigned Status: ${socialClass.toUpperCase()}.${
-          loanBalance > 0 ? ' Repay your startup loan in Naija Pay.' : ''
+          loanBalance > 0 ? ' Repay your startup loan in BANK.' : ''
         }`,
         amount: startingBank + startingCash,
         date: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -282,6 +284,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   initialVerificationEmail,
   initialGoogleCompletionEmail,
   initialSuspendedReason,
+  initialMode = 'login',
+  onBackToHome,
 }) => {
   useEffect(() => {
     purgeAllLegacyAccounts();
@@ -304,9 +308,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       ? 'COMPLETE_GOOGLE_PROFILE'
       : initialVerificationEmail
       ? 'VERIFY_EMAIL'
+      : initialMode === 'forgot'
+      ? 'FORGOT_PASSWORD'
       : 'AUTH_GATE'
   );
-  const [authMode, setAuthMode] = useState<'LOGIN' | 'SIGNUP'>('LOGIN');
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'SIGNUP'>(
+    initialMode === 'signup' ? 'SIGNUP' : 'LOGIN'
+  );
   const [isNewSignupFlow, setIsNewSignupFlow] = useState(false);
   const [pendingGoogleEmail, setPendingGoogleEmail] = useState(initialGoogleCompletionEmail || '');
 
@@ -1319,6 +1327,15 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       <div className="fixed inset-0 w-screen h-screen min-h-[100dvh] z-50 flex items-center justify-center bg-[#040b07] text-[#f4f7f5] p-4 overflow-y-auto">
         <EmeraldAtmosphere />
         <div className="relative z-10 w-full max-w-md bg-[#08150f]/95 border border-emerald-800/55 rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_rgba(0,0,0,0.8)] backdrop-blur-xl space-y-4">
+          {onBackToHome && (
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="text-xs font-bold text-emerald-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>← Back to Naija Life Home</span>
+            </button>
+          )}
           <div className="text-center space-y-2">
             <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center mx-auto">
               <KeyRound className="w-6 h-6 text-emerald-400" />
@@ -1557,6 +1574,17 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       <EmeraldAtmosphere />
 
       <div className="relative z-10 w-full max-w-5xl mx-auto min-h-full flex flex-col justify-center py-6 px-4 sm:px-6 lg:px-10">
+        {onBackToHome && (
+          <div className="mb-4">
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="min-h-[40px] px-3.5 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-emerald-900/60 text-xs font-bold text-emerald-200 inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <span>← Back to Home Screen</span>
+            </button>
+          </div>
+        )}
         <div className="grid grid-cols-1 lg:grid-cols-12 lg:items-center gap-6 lg:gap-12">
           {/* Left Column: World Identity & Architectural Highlights */}
           <div className="lg:col-span-6 text-center lg:text-left space-y-5">

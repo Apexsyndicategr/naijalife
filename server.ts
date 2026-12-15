@@ -28,8 +28,12 @@ import {
   PET_CATALOG,
   RIDE_COMPANIES,
 } from './src/server/lifestyleEngine.ts';
+import { StreetEncountersEngine } from './src/server/streetEncountersEngine.ts';
 import { realtimeHub } from './src/server/realtimeHub.ts';
 import { getWatClock } from './src/server/watTime.ts';
+import { schoolEngine } from './src/server/schoolEngine.ts';
+import { dealershipEngine } from './src/server/dealershipEngine.ts';
+import { BANK_CATALOG, bankingEngine } from './src/server/bankingEngine.ts';
 import {
   OWNER_INITIAL_CAD_CENTS,
   OWNER_INITIAL_NGN_KOBO,
@@ -827,6 +831,7 @@ const naijaChatEngine = new NaijaChatEngine(DB_DIR);
 const familyEngine = new FamilyEngine(DB_DIR);
 const civicMarketEngine = new CivicAndMarketEngine(DB_DIR);
 const lifestyleEngine = new LifestyleEngine(DB_DIR);
+const streetEncountersEngine = new StreetEncountersEngine(DB_DIR);
 
 // Periodic authoritative Nigeria WAT (Africa/Lagos) scheduler for 8:00 PM Predictions & 8:30 PM Empire Biz
 setInterval(() => {
@@ -947,6 +952,8 @@ app.post('/api/economy/sync-account', async (req, res) => {
       ownedClothing: Array.isArray(clientProfile.ownedClothing) ? clientProfile.ownedClothing : [],
       ownedHairstyles: Array.isArray(clientProfile.ownedHairstyles) ? clientProfile.ownedHairstyles : [],
       furnitureBought: Array.isArray(clientProfile.furnitureBought) ? clientProfile.furnitureBought : [],
+      inventory: Array.isArray(clientProfile.inventory) ? clientProfile.inventory : [],
+      ownedVehicles: Array.isArray(clientProfile.ownedVehicles) ? clientProfile.ownedVehicles : [],
       ownedDocuments: Array.isArray(clientProfile.ownedDocuments) ? clientProfile.ownedDocuments : [],
       ownedLaptops: Array.isArray(clientProfile.ownedLaptops) ? clientProfile.ownedLaptops : [],
       activeLaptopId: String(clientProfile.activeLaptopId || ''),
@@ -976,6 +983,18 @@ app.post('/api/economy/sync-account', async (req, res) => {
     }
     if (Array.isArray(clientProfile.furnitureBought) && clientProfile.furnitureBought.length > acc.furnitureBought.length) {
       acc.furnitureBought = Array.from(new Set([...acc.furnitureBought, ...clientProfile.furnitureBought]));
+    }
+    if (Array.isArray(clientProfile.inventory)) {
+      const curInv = Array.isArray(acc.inventory) ? acc.inventory : [];
+      if (clientProfile.inventory.length > curInv.length) {
+        acc.inventory = Array.from(new Set([...curInv, ...clientProfile.inventory]));
+      }
+    }
+    if (Array.isArray(clientProfile.ownedLaptops) && clientProfile.ownedLaptops.length > (acc.ownedLaptops?.length || 0)) {
+      acc.ownedLaptops = Array.from(new Set([...(acc.ownedLaptops || []), ...clientProfile.ownedLaptops]));
+      if (!acc.activeLaptopId && clientProfile.activeLaptopId) {
+        acc.activeLaptopId = String(clientProfile.activeLaptopId);
+      }
     }
     if (clientProfile.lastLocationStateId && acc.migratedToNigeriaOriginalStateV1) {
       acc.lastLocationStateId = String(clientProfile.lastLocationStateId);
@@ -1084,6 +1103,8 @@ async function ensureBackendAccount(
     ownedClothing: Array.isArray(clientProfile.ownedClothing) ? clientProfile.ownedClothing : [],
     ownedHairstyles: Array.isArray(clientProfile.ownedHairstyles) ? clientProfile.ownedHairstyles : [],
     furnitureBought: Array.isArray(clientProfile.furnitureBought) ? clientProfile.furnitureBought : [],
+    inventory: Array.isArray(clientProfile.inventory) ? clientProfile.inventory : [],
+    ownedVehicles: Array.isArray(clientProfile.ownedVehicles) ? clientProfile.ownedVehicles : [],
     ownedDocuments: Array.isArray(clientProfile.ownedDocuments) ? clientProfile.ownedDocuments : [],
     ownedLaptops: Array.isArray(clientProfile.ownedLaptops) ? clientProfile.ownedLaptops : [],
     activeLaptopId: String(clientProfile.activeLaptopId || ''),
@@ -2447,7 +2468,7 @@ app.get('/api/laptops/state', async (req, res) => {
 app.post('/api/laptops/buy', async (req, res) => {
   const tokenRes = await verifyFirebaseIdToken(req);
   if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
-  await ensureBackendAccount(tokenRes.user);
+  await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
   const resBuy = lifestyleEngine.buyLaptop({
     uid: tokenRes.user.uid,
     laptopId: String(req.body?.laptopId || ''),
@@ -2455,8 +2476,32 @@ app.post('/api/laptops/buy', async (req, res) => {
     economy: economyEngine,
     requestId: req.body?.requestId,
   });
-  if (!resBuy.ok) return res.status(400).json({ error: resBuy.error });
-  return res.json({ success: true, account: resBuy.account });
+  if (!resBuy.ok) {
+    return res.status(resBuy.alreadyOwned ? 409 : 400).json({
+      error: resBuy.error,
+      alreadyOwned: Boolean(resBuy.alreadyOwned),
+      account: resBuy.account,
+    });
+  }
+  return res.json({
+    success: true,
+    duplicate: Boolean(resBuy.duplicate),
+    account: resBuy.account,
+    laptop: resBuy.laptop,
+  });
+});
+
+app.post('/api/laptops/select', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const resSel = lifestyleEngine.selectActiveLaptop({
+    uid: tokenRes.user.uid,
+    laptopId: String(req.body?.laptopId || ''),
+    economy: economyEngine,
+  });
+  if (!resSel.ok) return res.status(400).json({ error: resSel.error });
+  return res.json({ success: true, account: resSel.account });
 });
 
 app.post('/api/laptops/coding-complete', async (req, res) => {
@@ -2475,6 +2520,451 @@ app.post('/api/laptops/coding-complete', async (req, res) => {
   });
   if (!resCode.ok) return res.status(400).json({ error: resCode.error });
   return res.json({ success: true, ...resCode });
+});
+
+app.post('/api/laptops/freelance-complete', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const resWork = lifestyleEngine.recordFreelanceCompletion({
+    uid: tokenRes.user.uid,
+    contractId: String(req.body?.contractId || ''),
+    contractTitle: String(req.body?.contractTitle || 'Remote Contract'),
+    clientName: String(req.body?.clientName || 'Remote Tech Client'),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    rewardMajor: Number(req.body?.rewardMajor || 75000),
+    xpGain: Number(req.body?.xpGain || 60),
+    requestId: req.body?.requestId,
+    economy: economyEngine,
+  });
+  if (!resWork.ok) return res.status(400).json({ error: resWork.error });
+  return res.json({ success: true, account: resWork.account, rewardMajor: resWork.rewardMajor });
+});
+
+app.post('/api/laptops/underground-op', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const resOp = lifestyleEngine.runUndergroundCyberOp({
+    uid: tokenRes.user.uid,
+    opId: String(req.body?.opId || 'op_node'),
+    opName: String(req.body?.opName || 'Signal Route Simulation'),
+    puzzleCorrect: Boolean(req.body?.puzzleCorrect),
+    riskPct: Number(req.body?.riskPct || 35),
+    rewardNGN: Number(req.body?.rewardNGN || 120000),
+    rewardCAD: Number(req.body?.rewardCAD || 180),
+    penaltyNGN: Number(req.body?.penaltyNGN || 35000),
+    penaltyCAD: Number(req.body?.penaltyCAD || 55),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    requestId: req.body?.requestId,
+    economy: economyEngine,
+  });
+  if (!resOp.ok) return res.status(400).json({ error: resOp.error });
+  return res.json({ success: true, ...resOp });
+});
+
+// ---- MY SCHOOL (FOUNDING, 5-MIN CONSTRUCTION TIMER, CURRICULUM & ENROLLMENT) ----
+app.get('/api/schools/state', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req).catch(() => ({ ok: false, user: null }));
+  const uid = tokenRes.ok && tokenRes.user ? tokenRes.user.uid : undefined;
+  return res.json({ success: true, ...schoolEngine.getPublicState(uid) });
+});
+
+app.post('/api/schools/establish', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = schoolEngine.establishSchool({
+    uid: tokenRes.user.uid,
+    username: acc.username || tokenRes.user.email?.split('@')[0] || 'citizen',
+    name: String(req.body?.name || ''),
+    schoolTypeId: req.body?.schoolTypeId,
+    motto: req.body?.motto,
+    brandColor: req.body?.brandColor,
+    stateId: String(req.body?.stateId || 'lagos'),
+    x: req.body?.x !== undefined ? Number(req.body.x) : undefined,
+    y: req.body?.y !== undefined ? Number(req.body.y) : undefined,
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'school:updated', school: out.school });
+  return res.json({ success: true, school: out.school, account: out.account, licenseDocument: out.licenseDocument });
+});
+
+app.post('/api/schools/customize', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = schoolEngine.customizeSchool({
+    uid: tokenRes.user.uid,
+    schoolId: String(req.body?.schoolId || ''),
+    name: req.body?.name,
+    motto: req.body?.motto,
+    brandColor: req.body?.brandColor,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'school:updated', school: out.school });
+  return res.json({ success: true, school: out.school });
+});
+
+app.post('/api/schools/courses/add', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = schoolEngine.addCourse({
+    uid: tokenRes.user.uid,
+    schoolId: String(req.body?.schoolId || ''),
+    courseId: String(req.body?.courseId || ''),
+    tuitionNGN: req.body?.tuitionNGN !== undefined ? Number(req.body.tuitionNGN) : undefined,
+    tuitionCAD: req.body?.tuitionCAD !== undefined ? Number(req.body.tuitionCAD) : undefined,
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'school:updated', school: out.school });
+  return res.json({ success: true, school: out.school, account: out.account });
+});
+
+app.post('/api/schools/courses/tuition', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = schoolEngine.updateCourseTuition({
+    uid: tokenRes.user.uid,
+    schoolId: String(req.body?.schoolId || ''),
+    courseId: String(req.body?.courseId || ''),
+    tuitionNGN: req.body?.tuitionNGN !== undefined ? Number(req.body.tuitionNGN) : undefined,
+    tuitionCAD: req.body?.tuitionCAD !== undefined ? Number(req.body.tuitionCAD) : undefined,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, school: out.school });
+});
+
+app.post('/api/schools/upgrade', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = schoolEngine.upgradeFacilities({
+    uid: tokenRes.user.uid,
+    schoolId: String(req.body?.schoolId || ''),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'school:updated', school: out.school });
+  return res.json({ success: true, school: out.school, account: out.account });
+});
+
+app.post('/api/schools/admission', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = schoolEngine.updateAdmissionRules({
+    uid: tokenRes.user.uid,
+    schoolId: String(req.body?.schoolId || ''),
+    openEnrollment: Boolean(req.body?.openEnrollment),
+    minCodingLevel: Number(req.body?.minCodingLevel || 1),
+    admissionNote: String(req.body?.admissionNote || ''),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, school: out.school });
+});
+
+app.post('/api/schools/enroll', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = schoolEngine.enrollStudent({
+    uid: tokenRes.user.uid,
+    username: acc.username || 'citizen',
+    codingLevel: Number(req.body?.codingLevel || acc.codingLevel || 1),
+    schoolId: String(req.body?.schoolId || ''),
+    courseId: String(req.body?.courseId || ''),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'school:updated', school: out.school });
+  if (out.school?.ownerUsername) {
+    realtimeHub.sendToUser(out.school.ownerUsername, {
+      type: 'school:tuition',
+      schoolName: out.school.name,
+      enrollment: out.enrollment,
+    });
+  }
+  return res.json({ success: true, school: out.school, enrollment: out.enrollment, account: out.account });
+});
+
+app.post('/api/schools/lesson', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = schoolEngine.advanceLesson({
+    uid: tokenRes.user.uid,
+    schoolId: String(req.body?.schoolId || ''),
+    courseId: String(req.body?.courseId || ''),
+    lessonIndex: Number(req.body?.lessonIndex || 0),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, enrollment: out.enrollment });
+});
+
+app.post('/api/schools/exam', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = schoolEngine.submitCourseworkAndExam({
+    uid: tokenRes.user.uid,
+    schoolId: String(req.body?.schoolId || ''),
+    courseId: String(req.body?.courseId || ''),
+    assignmentSummary: String(req.body?.assignmentSummary || ''),
+    answers: Array.isArray(req.body?.answers) ? req.body.answers : [],
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({
+    success: true,
+    passed: out.passed,
+    score: out.score,
+    grade: out.grade,
+    enrollment: out.enrollment,
+    certificateDocument: out.certificateDocument,
+  });
+});
+
+// ---- MY DEALERSHIP (AUTO SHOWROOMS, WHOLESALE & ATOMIC VEHICLE SALES) ----
+app.get('/api/dealerships/state', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req).catch(() => ({ ok: false, user: null }));
+  const uid = tokenRes.ok && tokenRes.user ? tokenRes.user.uid : undefined;
+  return res.json({ success: true, ...dealershipEngine.getPublicState(uid) });
+});
+
+app.post('/api/dealerships/establish', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = dealershipEngine.establishDealership({
+    uid: tokenRes.user.uid,
+    username: acc.username || 'citizen',
+    name: String(req.body?.name || ''),
+    tagline: req.body?.tagline,
+    brandColor: req.body?.brandColor,
+    tierId: req.body?.tierId,
+    stateId: String(req.body?.stateId || 'lagos'),
+    x: req.body?.x !== undefined ? Number(req.body.x) : undefined,
+    y: req.body?.y !== undefined ? Number(req.body.y) : undefined,
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'dealership:updated', dealership: out.dealership });
+  return res.json({
+    success: true,
+    dealership: out.dealership,
+    account: out.account,
+    licenseDocument: out.licenseDocument,
+  });
+});
+
+app.post('/api/dealerships/wholesale-buy', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = dealershipEngine.buyWholesaleVehicle({
+    uid: tokenRes.user.uid,
+    dealershipId: String(req.body?.dealershipId || ''),
+    catalogId: String(req.body?.catalogId || ''),
+    color: req.body?.color,
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'dealership:updated', dealership: out.dealership });
+  return res.json({
+    success: true,
+    dealership: out.dealership,
+    listing: out.listing,
+    account: out.account,
+  });
+});
+
+app.post('/api/dealerships/listing/update', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = dealershipEngine.updateListing({
+    uid: tokenRes.user.uid,
+    dealershipId: String(req.body?.dealershipId || ''),
+    vehicleId: String(req.body?.vehicleId || ''),
+    sellingNGN: req.body?.sellingNGN !== undefined ? Number(req.body.sellingNGN) : undefined,
+    sellingCAD: req.body?.sellingCAD !== undefined ? Number(req.body.sellingCAD) : undefined,
+    condition: req.body?.condition,
+    description: req.body?.description,
+    color: req.body?.color,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, dealership: out.dealership, listing: out.listing });
+});
+
+app.post('/api/dealerships/upgrade', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = dealershipEngine.upgradeShowroom({
+    uid: tokenRes.user.uid,
+    dealershipId: String(req.body?.dealershipId || ''),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'dealership:updated', dealership: out.dealership });
+  return res.json({ success: true, dealership: out.dealership, account: out.account });
+});
+
+app.post('/api/dealerships/buy-vehicle', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user, req.body?.profileHint || {});
+  const out = dealershipEngine.buyPublicVehicle({
+    uid: tokenRes.user.uid,
+    username: acc.username || 'citizen',
+    dealershipId: String(req.body?.dealershipId || ''),
+    vehicleId: String(req.body?.vehicleId || ''),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) {
+    return res.status(out.conflict ? 409 : 400).json({ error: out.error, conflict: Boolean(out.conflict) });
+  }
+  realtimeHub.broadcastAll({ type: 'dealership:updated', dealership: out.dealership });
+  return res.json({
+    success: true,
+    dealership: out.dealership,
+    listing: out.listing,
+    buyerVehicleAsset: out.buyerVehicleAsset,
+    account: out.account,
+  });
+});
+
+// ---- MULTI-BANK SYSTEM (BANK APP WITH SCRYPT-HASHED CREDENTIALS & PIN TRANSFERS) ----
+app.get('/api/banking/state', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const accounts = bankingEngine.ensurePrimaryAccounts({
+    uid: tokenRes.user.uid,
+    username: acc.username,
+    holderName: acc.username,
+    preferredWalletNumber: acc.walletAccountNumber,
+    economy: economyEngine,
+  });
+  return res.json({ success: true, banks: BANK_CATALOG, accounts });
+});
+
+app.post('/api/banking/setup-credentials', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = bankingEngine.setupPrimaryCredentials({
+    uid: tokenRes.user.uid,
+    accountId: String(req.body?.accountId || ''),
+    holderName: req.body?.holderName,
+    bankPassword: String(req.body?.bankPassword || ''),
+    pin4: String(req.body?.pin4 || ''),
+    economy: economyEngine,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, account: out.account, bankToken: out.bankToken });
+});
+
+app.post('/api/banking/create-account', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const out = bankingEngine.createBankAccount({
+    uid: tokenRes.user.uid,
+    username: acc.username,
+    bankId: req.body?.bankId,
+    holderName: String(req.body?.holderName || ''),
+    bankPassword: String(req.body?.bankPassword || ''),
+    pin4: String(req.body?.pin4 || ''),
+    initialDepositMajor: Number(req.body?.initialDepositMajor || 0),
+    economy: economyEngine,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({
+    success: true,
+    account: out.account,
+    bankToken: out.bankToken,
+    economyAccount: out.economyAccount,
+  });
+});
+
+app.post('/api/banking/login', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = bankingEngine.loginBankAccount({
+    uid: tokenRes.user.uid,
+    bankId: req.body?.bankId,
+    accountNumberOrId: String(req.body?.accountNumberOrId || ''),
+    bankPassword: String(req.body?.bankPassword || ''),
+    economy: economyEngine,
+  });
+  if (!out.ok) return res.status(401).json({ error: out.error });
+  return res.json({ success: true, account: out.account, bankToken: out.bankToken });
+});
+
+app.post('/api/banking/logout', async (req, res) => {
+  bankingEngine.logoutBankSession(String(req.body?.bankToken || ''));
+  return res.json({ success: true });
+});
+
+app.post('/api/banking/change-pin', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = bankingEngine.changeBankPin({
+    uid: tokenRes.user.uid,
+    accountId: String(req.body?.accountId || ''),
+    bankPassword: String(req.body?.bankPassword || ''),
+    oldPin4: req.body?.oldPin4,
+    newPin4: String(req.body?.newPin4 || ''),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true });
+});
+
+app.post('/api/banking/transfer', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = bankingEngine.executeTransfer({
+    uid: tokenRes.user.uid,
+    bankToken: String(req.body?.bankToken || ''),
+    fromAccountId: String(req.body?.fromAccountId || ''),
+    toIdentifier: String(req.body?.toIdentifier || ''),
+    toBankId: req.body?.toBankId ? String(req.body.toBankId) : undefined,
+    amountMajor: Number(req.body?.amountMajor || 0),
+    pin4: String(req.body?.pin4 || ''),
+    note: req.body?.note,
+    requestId: req.body?.requestId,
+    economy: economyEngine,
+  });
+  if (!out.ok) {
+    return res.status(out.status || 400).json({ error: out.error });
+  }
+  return res.json({
+    success: true,
+    sourceAccount: out.sourceAccount,
+    destinationAccountNumber: out.destinationAccountNumber,
+    destinationBankName: out.destinationBankName,
+    creditedAmountMajor: out.creditedAmountMajor,
+    creditedCurrency: out.creditedCurrency,
+    referenceNo: out.referenceNo,
+    economyAccount: out.economyAccount,
+  });
 });
 
 // ---- NAIJA RIDE ----
@@ -2604,6 +3094,59 @@ app.post('/api/insurance/claim', async (req, res) => {
   return res.json({ success: true, payoutMajor: resClaim.payoutMajor, policy: resClaim.policy, account: resClaim.account });
 });
 
+// ---- RANDOM STREET ENCOUNTERS & SHARED WORLD EVENTS ----
+app.get('/api/encounters/state', async (req, res) => {
+  const stateId = String(req.query?.stateId || 'lagos').toLowerCase().trim();
+  const sharedEvent = streetEncountersEngine.ensureSharedWorldEvent(stateId);
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.json({
+      success: true,
+      authenticated: false,
+      sharedEvent,
+    });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const progression = streetEncountersEngine.getProgression(tokenRes.user.uid);
+  return res.json({
+    success: true,
+    authenticated: true,
+    progression,
+    sharedEvent,
+  });
+});
+
+app.post('/api/encounters/resolve', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const result = streetEncountersEngine.resolveEncounter({
+    uid: tokenRes.user.uid,
+    economy: economyEngine,
+    payload: req.body,
+  });
+  if (!result.ok) return res.status(400).json({ error: result.error || 'Encounter resolution failed.' });
+  return res.json({
+    success: true,
+    duplicate: Boolean(result.duplicate),
+    progression: result.progression,
+    account: result.account,
+    receipt: result.receipt,
+  });
+});
+
+app.post('/api/encounters/world-event/join', async (req, res) => {
+  const stateId = String(req.body?.stateId || 'lagos').toLowerCase().trim();
+  const tokenRes = await verifyFirebaseIdToken(req);
+  let username = String(req.body?.username || 'Citizen').trim();
+  if (tokenRes.ok && tokenRes.user) {
+    const acc = await ensureBackendAccount(tokenRes.user);
+    if (acc?.username) username = acc.username;
+  }
+  const sharedEvent = streetEncountersEngine.joinSharedWorldEvent({ stateId, username });
+  return res.json({ success: true, sharedEvent });
+});
+
 // Real-time meteorological cache (keyed by lat/lon, 10-min TTL)
 const serverWeatherCache = new Map<string, { payload: any; expiresAt: number }>();
 
@@ -2719,6 +3262,12 @@ async function startServer() {
 
   const server = http.createServer(app);
   realtimeHub.attach(server);
+  setInterval(() => {
+    const completed = schoolEngine.reconcileConstruction(Date.now());
+    for (const sch of completed) {
+      realtimeHub.broadcastAll({ type: 'school:completed', school: sch });
+    }
+  }, 5000);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server + WebSocket Hub listening on port ${PORT}`);
   });

@@ -84,6 +84,7 @@ import {
   Heart,
   Laptop,
   ExternalLink,
+  Backpack,
 } from 'lucide-react';
 import { auth, db } from '../firebase';
 import { doc, getDoc } from 'firebase/firestore';
@@ -192,8 +193,13 @@ import { NaijaRideApp } from './NaijaRideApp';
 import { PetsApp } from './PetsApp';
 import { InsuranceApp } from './InsuranceApp';
 import { NaijaBetPredictionsApp } from './NaijaBetPredictionsApp';
+import { InventoryPhoneApp } from './InventoryPhoneApp';
+import { MySchoolPhoneApp } from './MySchoolPhoneApp';
+import { MyDealershipPhoneApp } from './MyDealershipPhoneApp';
+import { BankPhoneApp } from './BankPhoneApp';
 import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog';
 import { LaptopBrandArt } from './LaptopBrandArt';
+import { syncEconomyAccount } from '../services/economyService';
 import {
   EXPANDED_105_WALLPAPERS,
   getDefaultWallpaperForPhoneModel,
@@ -329,6 +335,8 @@ export interface NaijaPhoneProps {
   onTriggerCloudSync?: () => Promise<void> | void;
   onOwnerResetAllProgress?: (freshOwnerProfile: UserProfile) => void;
   onOpenLaptopOS?: () => void;
+  onAcquireDealershipVehicle?: (vehicle: VehicleAsset, updatedAccount?: any) => void;
+  onFlyToMapCoord?: (x: number, y: number, name: string) => void;
 }
 
 export type PhoneAppType =
@@ -339,6 +347,8 @@ export type PhoneAppType =
   | 'business'
   | 'jobs'
   | 'banking'
+  | 'my_school'
+  | 'my_dealership'
   | 'houses'
   | 'cars'
   | 'luxury'
@@ -361,6 +371,7 @@ export type PhoneAppType =
   | 'immigration'
   | 'suggestions'
   | 'family'
+  | 'inventory'
   | 'settings';
 
 export interface CommunityFeedbackTicket {
@@ -420,6 +431,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   onTriggerCloudSync,
   onOwnerResetAllProgress,
   onOpenLaptopOS,
+  onAcquireDealershipVehicle,
+  onFlyToMapCoord,
 }) => {
   const [currentApp, setCurrentApp] = useState<PhoneAppType>(initialApp);
 
@@ -663,6 +676,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   const [laptopTierFilter, setLaptopTierFilter] = useState<string>('All');
   const [selectedLaptopSpec, setSelectedLaptopSpec] = useState<LaptopCatalogItem | null>(null);
   const [laptopBusy, setLaptopBusy] = useState<boolean>(false);
+  const laptopPurchaseLockRef = useRef<boolean>(false);
   const [naijaChatUnreadCount, setNaijaChatUnreadCount] = useState<number>(0);
 
   // Suggestions & Complaints state
@@ -1513,6 +1527,12 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 ? 'LUXURY CLUB'
                 : currentApp === 'pets'
                 ? 'KENNELS & 3D PETS'
+                : currentApp === 'banking'
+                ? 'BANK'
+                : currentApp === 'my_school'
+                ? 'MY SCHOOL'
+                : currentApp === 'my_dealership'
+                ? 'MY DEALERSHIP'
                 : currentApp === 'family'
                 ? 'FAMILY'
                 : currentApp.toUpperCase()}
@@ -1581,7 +1601,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           <div className={`${appIconShape} bg-gradient-to-br from-emerald-500 via-teal-600 to-emerald-900 flex items-center justify-center group-hover:scale-108 transition-transform`}>
                             <CreditCard className="w-6 h-6 text-white drop-shadow" />
                           </div>
-                          <span className="text-[10px] font-bold text-zinc-200 group-hover:text-emerald-300 transition-colors">Naija Pay</span>
+                          <span className="text-[10px] font-bold text-zinc-200 group-hover:text-emerald-300 transition-colors">BANK</span>
                         </div>
 
                         <div onClick={() => setCurrentApp('business')} className="flex flex-col items-center gap-1 cursor-pointer group">
@@ -1589,6 +1609,20 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             <Building className="w-6 h-6 text-zinc-950 drop-shadow" />
                           </div>
                           <span className="text-[10px] font-bold text-zinc-200 group-hover:text-amber-300 transition-colors">Empire Biz</span>
+                        </div>
+
+                        <div onClick={() => setCurrentApp('my_school')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-emerald-500 via-green-600 to-emerald-950 flex items-center justify-center group-hover:scale-108 transition-transform border border-emerald-400/40`}>
+                            <GraduationCap className="w-6 h-6 text-white drop-shadow" />
+                          </div>
+                          <span className="text-[10px] font-bold text-emerald-300 group-hover:text-emerald-200 transition-colors">My School</span>
+                        </div>
+
+                        <div onClick={() => setCurrentApp('my_dealership')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-sky-500 via-blue-600 to-indigo-950 flex items-center justify-center group-hover:scale-108 transition-transform border border-sky-400/40`}>
+                            <Store className="w-6 h-6 text-white drop-shadow" />
+                          </div>
+                          <span className="text-[10px] font-bold text-sky-300 group-hover:text-sky-200 transition-colors">My Dealership</span>
                         </div>
 
                         <div onClick={() => setCurrentApp('invest')} className="flex flex-col items-center gap-1 cursor-pointer group">
@@ -1753,6 +1787,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           <span className="text-[10px] font-bold text-zinc-200 group-hover:text-indigo-300 transition-colors">Device Store</span>
                         </div>
 
+                        <div onClick={() => setCurrentApp('inventory')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-emerald-600 via-green-700 to-zinc-900 flex items-center justify-center group-hover:scale-108 transition-transform border border-emerald-400/40`}>
+                            <Backpack className="w-6 h-6 text-emerald-100 drop-shadow" />
+                          </div>
+                          <span className="text-[10px] font-bold text-emerald-300 group-hover:text-emerald-200 transition-colors">Inventory</span>
+                        </div>
+
                         <div onClick={() => setCurrentApp('health')} className="flex flex-col items-center gap-1 cursor-pointer group">
                           <div className={`${appIconShape} bg-gradient-to-br from-rose-600 via-red-700 to-rose-950 flex items-center justify-center group-hover:scale-108 transition-transform`}>
                             <HeartPulse className="w-6 h-6 text-white drop-shadow" />
@@ -1826,6 +1867,47 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 </div>
               );
             })()}
+
+            {/* =============================================================
+                INVENTORY APP (LAPTOPS, GEAR, DOCUMENTS & VEHICLES)
+                ============================================================= */}
+            {currentApp === 'inventory' && (
+              <InventoryPhoneApp
+                userProfile={userProfile}
+                ownedVehicles={ownedVehicles}
+                activeHomeTitle={activeHome?.title}
+                onUpdateProfile={persistProfileUpdate}
+                onOpenLaptopOS={onOpenLaptopOS}
+                onOpenDocuments={() => setCurrentApp('documents')}
+                onShowToast={onShowToast}
+                triggerSound={triggerSound}
+              />
+            )}
+
+            {currentApp === 'my_school' && (
+              <MySchoolPhoneApp
+                userProfile={userProfile}
+                currentStateId={activeStateKey}
+                currentStateName={currentLocationLabel || activeStateKey}
+                onUpdateUserProfile={persistProfileUpdate}
+                onShowToast={onShowToast}
+                onFlyToLocation={onFlyToMapCoord}
+                triggerSound={triggerSound}
+              />
+            )}
+
+            {currentApp === 'my_dealership' && (
+              <MyDealershipPhoneApp
+                userProfile={userProfile}
+                currentStateId={activeStateKey}
+                currentStateName={currentLocationLabel || activeStateKey}
+                onUpdateUserProfile={persistProfileUpdate}
+                onVehiclePurchased={onAcquireDealershipVehicle}
+                onShowToast={onShowToast}
+                onFlyToLocation={onFlyToMapCoord}
+                triggerSound={triggerSound}
+              />
+            )}
 
             {/* =============================================================
                 GOVERNMENT APP (FEDERAL & STATE DEMOCRACY - REAL PLAYERS ONLY)
@@ -2764,1262 +2846,21 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
               />
             )}
 
-        {/* =============================================================
-            3. BANKING APP (NAIJA PAY - MULTI-COUNTRY ACCOUNTS: NIGERIA & CANADA)
+            {/* =============================================================
+                3. BANK APP (MULTI-BANK, SCRYPT CREDENTIALS & 4-DIGIT PIN)
                 ============================================================= */}
             {currentApp === 'banking' && (
-              <div className="space-y-4">
-                {/* Dual-Country Account Selector (Nigeria & Canada) */}
-                <div className="space-y-1">
-                  <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase tracking-wider block">
-                    Bank Jurisdiction:
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {[
-                      { id: 'nigeria', label: '🇳🇬 Nigeria (NGN ₦)' },
-                      { id: 'canada', label: '🇨🇦 Canada (CAD $)' },
-                    ].map((cty) => {
-                      const isSelected = bankCountry === cty.id;
-                      return (
-                        <button
-                          key={cty.id}
-                          type="button"
-                          onClick={() => {
-                            setBankCountry(cty.id as 'nigeria' | 'canada');
-                            triggerSound?.('coin');
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-                            isSelected
-                              ? cty.id === 'canada'
-                                ? 'bg-gradient-to-r from-red-600 via-rose-600 to-red-800 text-white border-red-400 shadow-md font-black'
-                                : 'bg-emerald-500 text-black border-emerald-400 shadow-md font-black'
-                              : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-zinc-500'
-                          }`}
-                        >
-                          <span>{cty.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* ======================= NIGERIA ACCOUNT UI ======================= */}
-                {bankCountry === 'nigeria' && (
-                  <>
-                    <div className="bg-gradient-to-br from-emerald-900/90 via-teal-950 to-zinc-950 border border-emerald-500/50 rounded-2xl p-4 shadow-xl relative overflow-hidden">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] text-emerald-300 font-mono uppercase font-bold">Nigerian Liquid Balance</span>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[9px] font-mono font-black border border-emerald-500/40">
-                          CBN · NDIC Insured
-                        </span>
-                      </div>
-                      <div className="mt-1">
-                        <div className="text-lg sm:text-xl font-mono font-black text-white leading-tight break-all">
-                          ₦{formatFullDigitsFromMinor(userProfile?.ngnKobo, moneyNGN)}
-                        </div>
-                        <div className="text-[10px] font-bold text-emerald-300/90 font-mono mt-0.5">
-                          ({formatNairaFromKobo(userProfile?.ngnKobo, moneyNGN)})
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between mt-2 pt-2 border-t border-emerald-500/20 text-[10px] text-zinc-300 gap-2">
-                        <span className="font-mono">
-                          NUBAN: <strong className="text-emerald-300">{userProfile?.walletAccountNumber || generateWalletAccountNumber(userProfile?.uid || userProfile?.username || 'citizen')}</strong> · @{userProfile?.username}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFxDirection('ngn_to_cad');
-                            setFxAmount(115000);
-                            setFxModalOpen(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-400/40 font-bold text-[9px] cursor-pointer flex items-center gap-1 shrink-0"
-                        >
-                          <span>💱</span>
-                          <span>FX to CAD</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Sub-tabs */}
-                    <div className={`grid ${((userProfile?.loanBalanceNGN || 0) > 0) ? 'grid-cols-4' : 'grid-cols-3'} gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 text-[10px] font-bold`}>
-                      {(['home', 'transfer', 'savings'] as const).map((tab) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          onClick={() => setBankTab(tab)}
-                          className={`py-1 rounded-lg uppercase cursor-pointer ${
-                            bankTab === tab ? 'bg-emerald-500 text-black font-black' : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          {tab}
-                        </button>
-                      ))}
-                      {((userProfile?.loanBalanceNGN || 0) > 0) && (
-                        <button
-                          type="button"
-                          onClick={() => setBankTab('repay_loan')}
-                          className={`py-1 rounded-lg uppercase cursor-pointer ${
-                            bankTab === 'repay_loan' ? 'bg-amber-500 text-black font-black' : 'text-amber-400 hover:text-amber-300'
-                          }`}
-                        >
-                          Repay Loan
-                        </button>
-                      )}
-                    </div>
-
-                    {bankTab === 'home' && (
-                      <div className="space-y-3">
-                        {((userProfile?.loanBalanceNGN || 0) > 0) && (
-                          <div className="p-3 rounded-2xl bg-amber-950/80 border border-amber-500/50 flex items-center justify-between">
-                            <div>
-                              <div className="text-xs font-black text-amber-300">Outstanding Starter Loan</div>
-                              <div className="text-[10px] text-zinc-300">Remaining to settle: {formatFullNairaNumber(userProfile?.loanBalanceNGN || 0)}</div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setBankTab('repay_loan')}
-                              className="px-2.5 py-1 rounded-lg bg-amber-500 text-black font-black text-[10px] cursor-pointer"
-                            >
-                              Repay Now
-                            </button>
-                          </div>
-                        )}
-
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono text-zinc-400 uppercase font-bold">Recent Ledger Statements</span>
-                          <span className="text-[9px] font-mono text-emerald-400 font-bold">Verified Real Transactions</span>
-                        </div>
-
-                        {/* Complete Ledger Statements: guaranteed starter fund + negative debits / positive credits */}
-                        <div className="space-y-2">
-                          {(() => {
-                            const rawList = [...(userProfile?.receipts || [])];
-                            const hasStarter = rawList.some(
-                              (r) => r.category === 'starter' || r.id === 'rcpt_welcome' || r.title.toLowerCase().includes('starter') || r.title.toLowerCase().includes('welcome grant')
-                            );
-                            if (!hasStarter) {
-                              const seedAmount = userProfile?.socialClass === 'nepo' ? 2250000 : userProfile?.socialClass === 'mapo' ? 900000 : 250000;
-                              rawList.push({
-                                id: 'rcpt_starter_default',
-                                title: `Starter Fund Allocation (${(userProfile?.socialClass || 'LAPO').toUpperCase()} Seed)`,
-                                category: 'starter',
-                                amount: seedAmount,
-                                date: userProfile?.createdAt ? new Date(userProfile.createdAt).toLocaleDateString() : 'Account Opening',
-                                type: 'credit',
-                                currency: 'NGN',
-                              });
-                            }
-
-                            return rawList.slice(0, 8).map((r) => {
-                              const isCredit = r.type === 'credit';
-                              const formattedAmt = isCredit
-                                ? `(+${r.currency === 'CAD' ? '$' : '₦'}${r.amount.toLocaleString()})`
-                                : `(-${r.currency === 'CAD' ? '$' : '₦'}${r.amount.toLocaleString()})`;
-
-                              return (
-                                <div key={r.id} className="p-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800 flex justify-between items-center text-xs">
-                                  <div>
-                                    <div className="font-bold text-white flex items-center gap-1.5">
-                                      <span>{r.title}</span>
-                                      {r.category === 'starter' && (
-                                        <span className="text-[8px] px-1 rounded bg-amber-500/20 text-amber-300 font-mono font-bold">
-                                          SEED FUND
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="text-[10px] text-zinc-500">{r.date} · {r.referenceNo || 'Settled'}</div>
-                                  </div>
-                                  <span className={`font-mono font-black text-xs ${isCredit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                    {formattedAmt}
-                                  </span>
-                                </div>
-                              );
-                            });
-                          })()}
-                        </div>
-                      </div>
-                    )}
-
-                    {bankTab === 'transfer' && (
-                      <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-white">NIP Interbank Instant Transfer (NGN)</span>
-                          <span className="text-[10px] text-emerald-400 font-mono font-bold">24/7 Live Settlement</span>
-                        </div>
-
-                        {/* Real Registered Citizens Chips */}
-                        {(() => {
-                          const realCitizens = Object.entries(getStoredUsers()).filter(
-                            ([uname]) => uname !== userProfile?.username?.toLowerCase().trim()
-                          );
-                          if (realCitizens.length > 0) {
-                            return (
-                              <div className="space-y-1">
-                                <span className="text-[10px] text-zinc-400 font-bold uppercase block">Active Registered Citizens:</span>
-                                <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                                  {realCitizens.slice(0, 8).map(([uname, udata]) => (
-                                    <button
-                                      key={uname}
-                                      type="button"
-                                      onClick={() => setTransferUser(udata.profile.username || uname)}
-                                      className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
-                                        transferUser.toLowerCase().trim() === uname
-                                          ? 'bg-emerald-500 text-black border-emerald-400 font-black'
-                                          : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-zinc-500'
-                                      }`}
-                                    >
-                                      <span>🇳🇬</span>
-                                      <span>@{udata.profile.username || uname}</span>
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          }
-                          return null;
-                        })()}
-
-                        <div className="space-y-1">
-                          <span className="text-[10px] text-zinc-400 font-mono font-bold uppercase">Recipient @Username or 10-Digit NUBAN ID</span>
-                          <input
-                            type="text"
-                            placeholder="Enter @username or 10-digit NUBAN (e.g. chiboy_52 or 3012345678)..."
-                            value={transferUser}
-                            onChange={(e) => setTransferUser(e.target.value)}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
-                          />
-                        </div>
-
-                        <div className="space-y-1">
-                          <span className="text-[10px] text-zinc-400 font-mono font-bold uppercase">Transfer Amount (NGN ₦)</span>
-                          <input
-                            type="number"
-                            placeholder="Amount in NGN..."
-                            value={transferAmount}
-                            onChange={(e) => setTransferAmount(Number(e.target.value))}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                          />
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const rawInput = transferUser.trim().replace(/^@/, '');
-                            const cleanRecipient = rawInput.toLowerCase();
-                            const amt = Math.round(Number(transferAmount));
-                            if (!rawInput) {
-                              onShowToast('Please enter recipient @username or 10-digit NUBAN account number!');
-                              return;
-                            }
-                            if (!Number.isFinite(amt) || amt <= 0) {
-                              onShowToast('Please enter a valid positive transfer amount!');
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            const curKobo = parseMinorString(userProfile?.ngnKobo, moneyNGN);
-                            const debitKobo = majorToMinor(amt);
-                            if (curKobo < debitKobo) {
-                              onShowToast('Insufficient funds in your Nigerian account!');
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            if (cleanRecipient === userProfile?.username?.toLowerCase().trim() || rawInput === userProfile?.walletAccountNumber) {
-                              onShowToast('Cannot transfer funds to your own account.');
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            // 1. Resolve verified recipient UID + username BEFORE any deduction
-                            const lookupRes = await lookupBankRecipient(rawInput);
-                            const fsRec = !lookupRes.uid ? await resolveFirestoreRecipientByUsername(rawInput) : null;
-                            const storedUsers = getStoredUsers();
-                            const storedRec =
-                              storedUsers[cleanRecipient] ||
-                              Object.values(storedUsers).find((u) => u.profile?.walletAccountNumber === rawInput);
-
-                            const resolvedUid = lookupRes.uid || fsRec?.uid || storedRec?.profile?.uid || '';
-                            const resolvedUsername =
-                              lookupRes.username || fsRec?.username || storedRec?.profile?.username || cleanRecipient;
-
-                            if (!lookupRes.found && !fsRec && !storedRec) {
-                              onShowToast(`Account "${rawInput}" not found on Naija Life Banking Network!`);
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            if (resolvedUid && userProfile?.uid && resolvedUid === userProfile.uid) {
-                              onShowToast('Cannot transfer funds to your own account.');
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            const txId = createRequestId('NLTX');
-
-                            // 2. Execute server ledger transfer
-                            const srv = await executeServerTransfer({
-                              senderUsername: userProfile?.username || '',
-                              recipientIdentifier: resolvedUsername || rawInput,
-                              amount: amt,
-                              currency: 'NGN',
-                              note: 'Naija Pay Instant Transfer',
-                              txId,
-                            });
-
-                            if (srv.error && (srv.error.includes('not found') || srv.error.includes('Insufficient') || srv.error.includes('own account') || srv.error.includes('positive'))) {
-                              onShowToast(srv.error);
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            // 3. Execute atomic Firestore bilateral transfer inbox when UIDs exist
-                            let inboxRes: { success: boolean; nextNgnKobo?: string; receipt?: any; error?: string } = { success: false };
-                            if (userProfile?.uid && resolvedUid) {
-                              inboxRes = await sendTransferViaFirestoreInbox({
-                                txId,
-                                senderUid: userProfile.uid,
-                                senderUsername: userProfile.username || 'citizen',
-                                toUid: resolvedUid,
-                                toUsername: resolvedUsername,
-                                currency: 'NGN',
-                                amountMajor: amt,
-                                amountMinor: debitKobo.toString(),
-                                note: 'Naija Pay Instant Transfer',
-                              });
-                              if (!inboxRes.success && !srv.success) {
-                                onShowToast(inboxRes.error || srv.error || 'Transfer failed — no funds were deducted.');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                            } else if (!srv.success) {
-                              onShowToast(srv.error || 'Unable to verify recipient cloud ledger. Transfer cancelled.');
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            const nextReceipt = srv.receipt || inboxRes.receipt || {
-                              id: txId,
-                              title: `Transfer to @${resolvedUsername}`,
-                              category: 'transfer' as const,
-                              amount: amt,
-                              date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-                              type: 'debit' as const,
-                              currency: 'NGN' as const,
-                              recipientOrSender: `@${resolvedUsername}`,
-                              referenceNo: txId,
-                            };
-
-                            if (userProfile) {
-                              const nextNgnKobo =
-                                inboxRes.nextNgnKobo || srv.senderProfile?.ngnKobo || subtractMinorUnits(curKobo, debitKobo);
-                              const nextNGN = minorToMajorNumber(nextNgnKobo);
-                              const existingReceipts = Array.isArray(userProfile.receipts) ? userProfile.receipts : [];
-                              const mergedReceipts = Array.isArray(srv.senderProfile?.receipts)
-                                ? srv.senderProfile.receipts
-                                : [nextReceipt, ...existingReceipts.filter((r) => r.referenceNo !== txId && r.id !== txId)].slice(0, 500);
-                              persistProfileUpdate({
-                                ...userProfile,
-                                ngnKobo: nextNgnKobo,
-                                cashNaira: 0,
-                                bankNaira: nextNGN,
-                                receipts: mergedReceipts,
-                              });
-                            }
-
-                            try {
-                              const bc = new BroadcastChannel('naija_life_bank_transfer');
-                              bc.postMessage({
-                                txId,
-                                sender: userProfile?.username || 'citizen',
-                                recipient: resolvedUsername,
-                                amount: amt,
-                                currency: 'NGN',
-                              });
-                              bc.close();
-                            } catch {}
-
-                            onShowToast(srv.message || `💸 Transferred (-₦${amt.toLocaleString()}) to @${resolvedUsername}!`);
-                            onLogAction('finance', `Bank Transfer to @${resolvedUsername}: -₦${amt.toLocaleString()} (Ref: ${txId})`);
-                            triggerSound?.('coin');
-                            setTransferUser('');
-                          }}
-                          className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black font-black text-xs cursor-pointer shadow-md transition-all"
-                        >
-                          Send Transfer (-₦{transferAmount ? transferAmount.toLocaleString() : '0'})
-                        </button>
-                      </div>
-                    )}
-
-                    {bankTab === 'savings' && (
-                      <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 space-y-3">
-                        <div className="text-center space-y-1">
-                          <span className="text-xs font-bold text-emerald-400 block">High-Yield Target Lock Savings</span>
-                          <p className="text-[10px] text-zinc-400">Lock or withdraw NGN capital anytime with exact kobo precision.</p>
-                          <div className="mt-2 p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 font-mono">
-                            <span className="text-[9px] text-zinc-400 uppercase block">Saved NGN Balance</span>
-                            <span className="text-sm font-black text-emerald-300">
-                              {formatNairaFromKobo(userProfile?.savingsNgnKobo, userProfile?.savingsBalanceNGN || 0)}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="space-y-1.5">
-                          <span className="text-[10px] font-mono text-zinc-400 uppercase font-bold">Amount (NGN ₦)</span>
-                          <input
-                            type="number"
-                            placeholder="Enter amount in NGN..."
-                            value={savingsInputAmount}
-                            onChange={(e) => setSavingsInputAmount(Number(e.target.value))}
-                            className="w-full bg-zinc-900 border border-emerald-500/40 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const amt = Number(savingsInputAmount);
-                              if (!Number.isFinite(amt) || amt <= 0) {
-                                onShowToast('Please enter a valid amount to save!');
-                                return;
-                              }
-                              const curKobo = parseMinorString(userProfile?.ngnKobo, moneyNGN);
-                              const amtKobo = majorToMinor(amt);
-                              if (curKobo < amtKobo) {
-                                onShowToast(`Insufficient funds! Your balance is ${formatNairaFromKobo(userProfile?.ngnKobo, moneyNGN)}`);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const srv = await executeServerSavings({ currency: 'NGN', action: 'deposit', amount: amt });
-                              if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
-                                onShowToast(srv.error);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              if (userProfile) {
-                                const nextNgnKobo = srv.account?.ngnKobo || subtractMinorUnits(curKobo, amtKobo);
-                                const curSavKobo = parseMinorString(userProfile.savingsNgnKobo, userProfile.savingsBalanceNGN || 0);
-                                const nextSavKobo = srv.account?.savingsNgnKobo || addMinorUnits(curSavKobo, amtKobo);
-                                persistProfileUpdate({
-                                  ...userProfile,
-                                  ngnKobo: nextNgnKobo,
-                                  savingsNgnKobo: nextSavKobo,
-                                  cashNaira: 0,
-                                  bankNaira: minorToMajorNumber(nextNgnKobo),
-                                  savingsBalanceNGN: minorToMajorNumber(nextSavKobo),
-                                  receipts: Array.isArray(srv.account?.receipts) ? srv.account.receipts : userProfile.receipts,
-                                });
-                              }
-                              onShowToast(srv.message || `🔒 Locked ₦${amt.toLocaleString()} into 18% Target Savings!`);
-                              triggerSound?.('coin');
-                            }}
-                            className="py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-black rounded-xl text-xs cursor-pointer shadow-lg active:scale-95 transition-all"
-                          >
-                            Lock Funds
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const amt = Number(savingsInputAmount);
-                              if (!Number.isFinite(amt) || amt <= 0) {
-                                onShowToast('Please enter a valid withdrawal amount!');
-                                return;
-                              }
-                              const curSavKobo = parseMinorString(userProfile?.savingsNgnKobo, userProfile?.savingsBalanceNGN || 0);
-                              const amtKobo = majorToMinor(amt);
-                              if (curSavKobo < amtKobo) {
-                                onShowToast(`Insufficient saved NGN! Savings balance is ${formatNairaFromKobo(userProfile?.savingsNgnKobo, userProfile?.savingsBalanceNGN || 0)}`);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const srv = await executeServerSavings({ currency: 'NGN', action: 'withdraw', amount: amt });
-                              if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
-                                onShowToast(srv.error);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              if (userProfile) {
-                                const curKobo = parseMinorString(userProfile.ngnKobo, moneyNGN);
-                                const nextNgnKobo = srv.account?.ngnKobo || addMinorUnits(curKobo, amtKobo);
-                                const nextSavKobo = srv.account?.savingsNgnKobo || subtractMinorUnits(curSavKobo, amtKobo);
-                                persistProfileUpdate({
-                                  ...userProfile,
-                                  ngnKobo: nextNgnKobo,
-                                  savingsNgnKobo: nextSavKobo,
-                                  cashNaira: 0,
-                                  bankNaira: minorToMajorNumber(nextNgnKobo),
-                                  savingsBalanceNGN: minorToMajorNumber(nextSavKobo),
-                                  receipts: Array.isArray(srv.account?.receipts) ? srv.account.receipts : userProfile.receipts,
-                                });
-                              }
-                              onShowToast(srv.message || `🔓 Withdrew ₦${amt.toLocaleString()} back to Liquid Balance!`);
-                              triggerSound?.('coin');
-                            }}
-                            className="py-2.5 bg-zinc-800 hover:bg-zinc-700 text-emerald-300 border border-emerald-500/40 font-black rounded-xl text-xs cursor-pointer shadow-lg active:scale-95 transition-all"
-                          >
-                            Withdraw
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {bankTab === 'repay_loan' && (
-                      <div className="bg-zinc-950/80 border border-amber-500/50 rounded-2xl p-4 space-y-3">
-                        <div className="text-center space-y-1">
-                          <span className="text-xs font-bold text-amber-300 block">Settle Starter Class Loan</span>
-                          <p className="text-[10px] text-zinc-400">Pay off your initial social class overdraft loan directly from your liquid balance.</p>
-                          <div className="text-xl font-mono font-black text-rose-400 mt-2">
-                            {formatFullNairaNumber(userProfile?.loanBalanceNGN || 0)}
-                          </div>
-                        </div>
-
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const currentLoan = userProfile?.loanBalanceNGN || 0;
-                              const curKobo = parseMinorString(userProfile?.ngnKobo, moneyNGN);
-                              const maxAvail = minorToMajorNumber(curKobo);
-                              const toPay = Math.min(maxAvail, repayLoanAmount || currentLoan);
-                              if (toPay <= 0) {
-                                onShowToast('Insufficient funds to make loan repayment!');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              debitNGNProfile(toPay, {
-                                loanBalanceNGN: Math.max(0, currentLoan - toPay),
-                              });
-                              onShowToast(`🎉 Paid ${formatFullNairaNumber(toPay)} towards starter loan!`);
-                              triggerSound?.('success');
-                            }}
-                            className="flex-1 py-2 rounded-xl bg-amber-500 text-black font-black text-xs cursor-pointer"
-                          >
-                            Repay Amount
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const currentLoan = userProfile?.loanBalanceNGN || 0;
-                              const curKobo = parseMinorString(userProfile?.ngnKobo, moneyNGN);
-                              if (curKobo < majorToMinor(currentLoan)) {
-                                onShowToast(`Insufficient funds to clear entire loan of ${formatFullNairaNumber(currentLoan)}!`);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              debitNGNProfile(currentLoan, { loanBalanceNGN: 0 });
-                              onShowToast(`🏆 Zero debt! You have completely cleared your starter loan.`);
-                              triggerSound?.('success');
-                            }}
-                            className="flex-1 py-2 rounded-xl bg-emerald-500 text-black font-black text-xs cursor-pointer"
-                          >
-                            Pay in Full
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {/* ======================= CANADA ACCOUNT UI ======================= */}
-                {bankCountry === 'canada' && (
-                  <>
-                    <div className="bg-gradient-to-br from-red-950/90 via-zinc-950 to-neutral-900 border-2 border-red-500/60 rounded-2xl p-4 shadow-xl relative overflow-hidden">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] text-red-300 font-mono uppercase font-bold flex items-center gap-1">
-                          <span>🍁</span>
-                          <span>Canadian Liquid Chequing Balance</span>
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-red-500/20 text-red-300 text-[9px] font-mono font-black border border-red-500/40">
-                          RBC & BMO · CDIC Insured
-                        </span>
-                      </div>
-                      <div className="mt-1">
-                        <div className="text-lg sm:text-xl font-mono font-black text-white leading-tight break-all">
-                          ${formatFullDigitsFromMinor(userProfile?.cadCents, userProfile?.bankCAD || 0)} CAD
-                        </div>
-                        <div className="text-[10px] font-bold text-red-300/90 font-mono mt-0.5">
-                          ({formatCadFromCents(userProfile?.cadCents, userProfile?.bankCAD || 0)})
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between mt-2 pt-2 border-t border-red-500/20 text-[10px] text-zinc-400">
-                        <span>Transit No: 00392 · Royal Bank of Canada (RBC)</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFxDirection('cad_to_ngn');
-                            setFxAmount(100);
-                            setFxModalOpen(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-400/40 font-bold text-[9px] cursor-pointer flex items-center gap-1"
-                        >
-                          <span>💱</span>
-                          <span>Transfer to Nigeria (NGN)</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Sub-tabs for Canada */}
-                    <div className="grid grid-cols-3 gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 text-[10px] font-bold">
-                      {(['home', 'transfer', 'savings'] as const).map((tab) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          onClick={() => setBankTab(tab)}
-                          className={`py-1 rounded-lg uppercase cursor-pointer ${
-                            bankTab === tab ? 'bg-gradient-to-r from-red-600 to-rose-600 text-white font-black' : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          {tab}
-                        </button>
-                      ))}
-                    </div>
-
-                    {bankTab === 'home' && (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono text-zinc-400 uppercase font-bold">Canadian Ledger Statements</span>
-                          <span className="text-[9px] font-mono text-red-400 font-bold">CAD Interac & Wire Records</span>
-                        </div>
-
-                        <div className="space-y-2">
-                          {(() => {
-                            const rawList = (userProfile?.receipts || []).filter((r) => r.currency === 'CAD');
-                            if (rawList.length === 0) {
-                              return (
-                                <div className="p-4 rounded-xl bg-zinc-950/80 border border-zinc-800 text-center text-xs text-zinc-500">
-                                  No Canadian dollar transactions recorded yet. Use the Currency Transfer button to convert NGN into CAD!
-                                </div>
-                              );
-                            }
-
-                            return rawList.map((r) => {
-                              const isCredit = r.type === 'credit';
-                              const formattedAmt = isCredit
-                                ? `(+${r.amount.toLocaleString()} CAD)`
-                                : `(-${r.amount.toLocaleString()} CAD)`;
-
-                              return (
-                                <div key={r.id} className="p-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800 flex justify-between items-center text-xs">
-                                  <div>
-                                    <div className="font-bold text-white">{r.title}</div>
-                                    <div className="text-[10px] text-zinc-500">{r.date} · Interac e-Transfer</div>
-                                  </div>
-                                  <span className={`font-mono font-black text-xs ${isCredit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                    {formattedAmt}
-                                  </span>
-                                </div>
-                              );
-                            });
-                          })()}
-                        </div>
-                      </div>
-                    )}
-
-                    {bankTab === 'transfer' && (
-                      <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-white">Interac e-Transfer (Canada CAD $)</span>
-                          <span className="text-[10px] text-red-400 font-mono font-bold">Direct to Citizen's CAD Account</span>
-                        </div>
-
-                        {/* Real Registered Citizens Chips */}
-                        {(() => {
-                          const realCitizens = Object.entries(getStoredUsers()).filter(
-                            ([uname]) => uname !== userProfile?.username?.toLowerCase().trim()
-                          );
-                          if (realCitizens.length > 0) {
-                            return (
-                              <div className="space-y-1">
-                                <span className="text-[10px] text-zinc-400 font-bold uppercase block">Send to Real Citizen:</span>
-                                <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                                  {realCitizens.slice(0, 8).map(([uname, udata]) => (
-                                    <button
-                                      key={uname}
-                                      type="button"
-                                      onClick={() => setCadTransferUser(udata.profile.username || uname)}
-                                      className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
-                                        cadTransferUser.toLowerCase().trim() === uname
-                                          ? 'bg-red-600 text-white border-red-400 font-black'
-                                          : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-zinc-500'
-                                      }`}
-                                    >
-                                      <span>🇨🇦</span>
-                                      <span>@{udata.profile.username || uname}</span>
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          }
-                          return null;
-                        })()}
-
-                        <div className="space-y-1">
-                          <span className="text-[10px] text-zinc-400 font-mono font-bold uppercase">Recipient @Username or 10-Digit Account ID</span>
-                          <input
-                            type="text"
-                            placeholder="Recipient @username or Account ID..."
-                            value={cadTransferUser}
-                            onChange={(e) => setCadTransferUser(e.target.value)}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white"
-                          />
-                        </div>
-
-                        <div className="space-y-1">
-                          <span className="text-[10px] text-zinc-400 font-mono font-bold uppercase">Transfer Amount ($ CAD)</span>
-                          <input
-                            type="number"
-                            placeholder="Amount in Canadian Dollars ($)..."
-                            value={cadTransferAmount}
-                            onChange={(e) => setCadTransferAmount(Number(e.target.value))}
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                          />
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const rawInput = cadTransferUser.trim().replace(/^@/, '');
-                            const cleanRecipient = rawInput.toLowerCase();
-                            const amt = Number(cadTransferAmount);
-                            if (!rawInput) {
-                              onShowToast('Please enter recipient @username or Account ID!');
-                              return;
-                            }
-                            if (!Number.isFinite(amt) || amt <= 0) {
-                              onShowToast('Please enter a valid positive transfer amount in CAD!');
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            const curCents = parseMinorString(userProfile?.cadCents, userProfile?.bankCAD || 0);
-                            const debitCents = majorToMinor(amt);
-                            if (curCents < debitCents) {
-                              onShowToast(`Insufficient funds! Your Canadian balance is ${formatCadFromCents(userProfile?.cadCents, userProfile?.bankCAD || 0)}.`);
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            if (cleanRecipient === userProfile?.username?.toLowerCase().trim() || rawInput === userProfile?.walletAccountNumber) {
-                              onShowToast('Cannot transfer funds to your own account.');
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            const lookupRes = await lookupBankRecipient(rawInput);
-                            const fsRec = !lookupRes.uid ? await resolveFirestoreRecipientByUsername(rawInput) : null;
-                            const storedUsers = getStoredUsers();
-                            const storedRec =
-                              storedUsers[cleanRecipient] ||
-                              Object.values(storedUsers).find((u) => u.profile?.walletAccountNumber === rawInput);
-
-                            const resolvedUid = lookupRes.uid || fsRec?.uid || storedRec?.profile?.uid || '';
-                            const resolvedUsername =
-                              lookupRes.username || fsRec?.username || storedRec?.profile?.username || cleanRecipient;
-
-                            if (!lookupRes.found && !fsRec && !storedRec) {
-                              onShowToast(`Account "${rawInput}" not found on Naija Life Banking Network!`);
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            if (resolvedUid && userProfile?.uid && resolvedUid === userProfile.uid) {
-                              onShowToast('Cannot transfer funds to your own account.');
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            const txId = createRequestId('NLCAD');
-
-                            const srv = await executeServerTransfer({
-                              senderUsername: userProfile?.username || '',
-                              recipientIdentifier: resolvedUsername || rawInput,
-                              amount: amt,
-                              currency: 'CAD',
-                              note: 'Interac e-Transfer CAD',
-                              txId,
-                            });
-
-                            if (srv.error && (srv.error.includes('not found') || srv.error.includes('Insufficient') || srv.error.includes('own account') || srv.error.includes('positive'))) {
-                              onShowToast(srv.error);
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            let inboxRes: { success: boolean; nextCadCents?: string; receipt?: any; error?: string } = { success: false };
-                            if (userProfile?.uid && resolvedUid) {
-                              inboxRes = await sendTransferViaFirestoreInbox({
-                                txId,
-                                senderUid: userProfile.uid,
-                                senderUsername: userProfile.username || 'citizen',
-                                toUid: resolvedUid,
-                                toUsername: resolvedUsername,
-                                currency: 'CAD',
-                                amountMajor: amt,
-                                amountMinor: debitCents.toString(),
-                                note: 'Interac e-Transfer CAD',
-                              });
-                              if (!inboxRes.success && !srv.success) {
-                                onShowToast(inboxRes.error || srv.error || 'CAD transfer failed — no funds were deducted.');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                            } else if (!srv.success) {
-                              onShowToast(srv.error || 'Unable to verify recipient cloud ledger. Transfer cancelled.');
-                              triggerSound?.('alert');
-                              return;
-                            }
-
-                            if (userProfile) {
-                              const nextCadCents =
-                                inboxRes.nextCadCents || srv.senderProfile?.cadCents || subtractMinorUnits(curCents, debitCents);
-                              const nextCAD = minorToMajorNumber(nextCadCents);
-                              const nextReceipt = srv.receipt || inboxRes.receipt || {
-                                id: txId,
-                                title: `Interac Transfer to @${resolvedUsername}`,
-                                category: 'transfer' as const,
-                                amount: amt,
-                                date: new Date().toLocaleDateString('en-CA'),
-                                type: 'debit' as const,
-                                currency: 'CAD' as const,
-                                recipientOrSender: `@${resolvedUsername}`,
-                                referenceNo: txId,
-                              };
-                              const existingReceipts = Array.isArray(userProfile.receipts) ? userProfile.receipts : [];
-                              const nextReceipts = Array.isArray(srv.senderProfile?.receipts)
-                                ? srv.senderProfile.receipts
-                                : [nextReceipt, ...existingReceipts.filter((r) => r.referenceNo !== txId && r.id !== txId)].slice(0, 500);
-                              persistProfileUpdate({
-                                ...userProfile,
-                                cadCents: nextCadCents,
-                                bankCAD: nextCAD,
-                                receipts: nextReceipts,
-                              });
-                            }
-
-                            try {
-                              const bc = new BroadcastChannel('naija_life_bank_transfer');
-                              bc.postMessage({
-                                txId,
-                                sender: userProfile?.username || 'citizen',
-                                recipient: resolvedUsername,
-                                amount: amt,
-                                currency: 'CAD',
-                              });
-                              bc.close();
-                            } catch {}
-
-                            onShowToast(srv.message || `💸 Transferred (-$${amt.toLocaleString()} CAD) to @${resolvedUsername}!`);
-                            onLogAction('finance', `Interac CAD Transfer to @${resolvedUsername}: -$${amt.toLocaleString()} CAD (Ref: ${txId})`);
-                            triggerSound?.('coin');
-                            setCadTransferUser('');
-                          }}
-                          className="w-full py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-black text-xs cursor-pointer shadow-md transition-all"
-                        >
-                          Send Interac (-${cadTransferAmount ? cadTransferAmount.toLocaleString() : '0'} CAD)
-                        </button>
-                      </div>
-                    )}
-
-                    {bankTab === 'savings' && (
-                      <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 space-y-3">
-                        <div className="text-center space-y-1">
-                          <span className="text-xs font-bold text-red-400 block">Canadian High-Yield TFSA / RRSP Savings</span>
-                          <p className="text-[10px] text-zinc-400">Deposit or withdraw CAD with exact cents precision.</p>
-                          <div className="mt-2 p-2.5 rounded-xl bg-red-950/40 border border-red-500/30 font-mono">
-                            <span className="text-[9px] text-zinc-400 uppercase block">Saved CAD Balance</span>
-                            <span className="text-sm font-black text-red-300">
-                              {formatCadFromCents(userProfile?.savingsCadCents, userProfile?.savingsCAD || 0)}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="space-y-1.5">
-                          <span className="text-[10px] font-mono text-zinc-400 uppercase font-bold">Amount ($ CAD)</span>
-                          <input
-                            type="number"
-                            placeholder="Amount in CAD..."
-                            value={cadSavingsInput}
-                            onChange={(e) => setCadSavingsInput(Number(e.target.value))}
-                            className="w-full bg-zinc-900 border border-red-500/40 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const amt = Number(cadSavingsInput);
-                              if (!Number.isFinite(amt) || amt <= 0) {
-                                onShowToast('Please enter a valid CAD amount!');
-                                return;
-                              }
-                              const curCents = parseMinorString(userProfile?.cadCents, userProfile?.bankCAD || 0);
-                              const amtCents = majorToMinor(amt);
-                              if (curCents < amtCents) {
-                                onShowToast(`Insufficient CAD funds! Balance is ${formatCadFromCents(userProfile?.cadCents, userProfile?.bankCAD || 0)}.`);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const srv = await executeServerSavings({ currency: 'CAD', action: 'deposit', amount: amt });
-                              if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
-                                onShowToast(srv.error);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              if (userProfile) {
-                                const nextCadCents = srv.account?.cadCents || subtractMinorUnits(curCents, amtCents);
-                                const curSavCents = parseMinorString(userProfile.savingsCadCents, userProfile.savingsCAD || 0);
-                                const nextSavCents = srv.account?.savingsCadCents || addMinorUnits(curSavCents, amtCents);
-                                persistProfileUpdate({
-                                  ...userProfile,
-                                  cadCents: nextCadCents,
-                                  savingsCadCents: nextSavCents,
-                                  bankCAD: minorToMajorNumber(nextCadCents),
-                                  savingsCAD: minorToMajorNumber(nextSavCents),
-                                  receipts: Array.isArray(srv.account?.receipts) ? srv.account.receipts : userProfile.receipts,
-                                });
-                              }
-                              onShowToast(srv.message || `🔒 Deposited $${amt.toLocaleString()} CAD into TFSA Savings!`);
-                              triggerSound?.('coin');
-                            }}
-                            className="py-2.5 bg-gradient-to-r from-red-600 to-rose-600 text-white font-black rounded-xl text-xs cursor-pointer shadow-lg active:scale-95 transition-all"
-                          >
-                            Lock TFSA
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const amt = Number(cadSavingsInput);
-                              if (!Number.isFinite(amt) || amt <= 0) {
-                                onShowToast('Please enter a valid CAD withdrawal amount!');
-                                return;
-                              }
-                              const curSavCents = parseMinorString(userProfile?.savingsCadCents, userProfile?.savingsCAD || 0);
-                              const amtCents = majorToMinor(amt);
-                              if (curSavCents < amtCents) {
-                                onShowToast(`Insufficient saved CAD! TFSA balance is ${formatCadFromCents(userProfile?.savingsCadCents, userProfile?.savingsCAD || 0)}.`);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const srv = await executeServerSavings({ currency: 'CAD', action: 'withdraw', amount: amt });
-                              if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
-                                onShowToast(srv.error);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              if (userProfile) {
-                                const curCents = parseMinorString(userProfile.cadCents, userProfile.bankCAD || 0);
-                                const nextCadCents = srv.account?.cadCents || addMinorUnits(curCents, amtCents);
-                                const nextSavCents = srv.account?.savingsCadCents || subtractMinorUnits(curSavCents, amtCents);
-                                persistProfileUpdate({
-                                  ...userProfile,
-                                  cadCents: nextCadCents,
-                                  savingsCadCents: nextSavCents,
-                                  bankCAD: minorToMajorNumber(nextCadCents),
-                                  savingsCAD: minorToMajorNumber(nextSavCents),
-                                  receipts: Array.isArray(srv.account?.receipts) ? srv.account.receipts : userProfile.receipts,
-                                });
-                              }
-                              onShowToast(srv.message || `🔓 Withdrew $${amt.toLocaleString()} CAD to Chequing!`);
-                              triggerSound?.('coin');
-                            }}
-                            className="py-2.5 bg-zinc-800 hover:bg-zinc-700 text-red-300 border border-red-500/40 font-black rounded-xl text-xs cursor-pointer shadow-lg active:scale-95 transition-all"
-                          >
-                            Withdraw
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {/* FX Currency Conversion Modal (NGN <--> CAD) */}
-                {fxModalOpen && (
-                  <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3">
-                    <div className="w-full max-w-sm bg-zinc-950 border-2 border-emerald-500/60 rounded-3xl p-5 shadow-[0_0_50px_rgba(16,185,129,0.3)] text-left space-y-4">
-                      <div className="flex items-start justify-between pb-3 border-b border-zinc-800">
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-2xl">💱</span>
-                          <div>
-                            <span className="text-[9px] font-mono font-bold text-emerald-400 uppercase tracking-widest block">
-                              Cross-Border FX Exchange
-                            </span>
-                            <h4 className="text-xs font-black text-white">Naija Pay FX Corridor</h4>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setFxModalOpen(false)}
-                          className="text-zinc-500 hover:text-white p-1 rounded-xl"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      {/* Direction selector */}
-                      <div className="grid grid-cols-2 gap-1 bg-zinc-900 p-1 rounded-xl border border-zinc-800 text-[10px] font-bold">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFxDirection('ngn_to_cad');
-                            setFxAmount(115000);
-                          }}
-                          className={`py-1.5 rounded-lg cursor-pointer ${
-                            fxDirection === 'ngn_to_cad' ? 'bg-emerald-500 text-black font-black' : 'text-zinc-400'
-                          }`}
-                        >
-                          🇳🇬 NGN ➔ 🇨🇦 CAD
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFxDirection('cad_to_ngn');
-                            setFxAmount(100);
-                          }}
-                          className={`py-1.5 rounded-lg cursor-pointer ${
-                            fxDirection === 'cad_to_ngn' ? 'bg-red-600 text-white font-black' : 'text-zinc-400'
-                          }`}
-                        >
-                          🇨🇦 CAD ➔ 🇳🇬 NGN
-                        </button>
-                      </div>
-
-                      <div className="p-2.5 rounded-xl bg-zinc-900/60 border border-zinc-800 text-[10px] font-mono space-y-1">
-                        <div className="flex justify-between text-zinc-400">
-                          <span>Available Source:</span>
-                          <span className="text-emerald-300 font-bold">
-                            {fxDirection === 'ngn_to_cad' ? formatNaira(getEffectiveNGN()) : formatCAD(getEffectiveCAD())}
-                          </span>
-                        </div>
-                        <div className="flex justify-between text-zinc-400">
-                          <span>Real Exchange Rate:</span>
-                          <span className="text-white font-bold">$1.00 CAD = ₦960.54 NGN</span>
-                        </div>
-                        <div className="flex justify-between text-zinc-400">
-                          <span>Settlement Fee:</span>
-                          <span className="text-emerald-400 font-bold">0.00 (Zero Surcharge)</span>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block">
-                          {fxDirection === 'ngn_to_cad' ? 'Amount to Convert (NGN ₦):' : 'Amount to Convert (CAD $):'}
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          value={fxAmount}
-                          onChange={(e) => setFxAmount(Number(e.target.value))}
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                        />
-                        <div className="flex gap-1.5 flex-wrap">
-                          {(fxDirection === 'ngn_to_cad'
-                            ? [50000, 100000, 500000, 1000000]
-                            : [50, 100, 500, 1000]
-                          ).map((preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() => setFxAmount(preset)}
-                              className="px-2 py-0.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[9px] font-mono text-zinc-300 cursor-pointer"
-                            >
-                              {fxDirection === 'ngn_to_cad' ? `₦${preset.toLocaleString()}` : `$${preset.toLocaleString()}`}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Calculated outcome */}
-                      <div className="p-3 rounded-2xl bg-black/60 border border-white/10 text-center">
-                        <span className="text-[10px] text-zinc-400 block">You will receive in destination account:</span>
-                        <div className="text-lg font-mono font-black text-amber-300 mt-1">
-                          {fxDirection === 'ngn_to_cad'
-                            ? `$${(Math.round(((Number(fxAmount) || 0) / 960.54) * 100) / 100).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CAD`
-                            : `₦${Math.floor((Number(fxAmount) || 0) * 960.54).toLocaleString()} NGN`}
-                        </div>
-                      </div>
-
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFxModalOpen(false)}
-                          className="flex-1 py-2 rounded-xl bg-zinc-900 text-zinc-400 text-xs font-bold cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const amt = Number(fxAmount);
-                            if (!Number.isFinite(amt) || amt <= 0) {
-                              onShowToast('Please enter a valid positive exchange amount.');
-                              triggerSound?.('alert');
-                              return;
-                            }
-                            if (fxDirection === 'ngn_to_cad') {
-                              const curNgnKobo = parseMinorString(userProfile?.ngnKobo, moneyNGN);
-                              const curCadCents = parseMinorString(userProfile?.cadCents, userProfile?.bankCAD || 0);
-                              const srcKobo = majorToMinor(amt);
-                              if (curNgnKobo < srcKobo) {
-                                onShowToast('Insufficient NGN balance for currency exchange!');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const srv = await executeServerFxExchange({ direction: 'NGN_TO_CAD', amount: amt });
-                              if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
-                                onShowToast(srv.error);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const { creditCadCents } = computeFxNgnToCad(srcKobo, ECONOMY_CONFIG.cadToNgnRate, 1);
-                              const targetCadCents = srv.convertedMinor ? BigInt(srv.convertedMinor) : creditCadCents;
-                              if (targetCadCents <= 0n) {
-                                onShowToast('Minimum NGN exchange is ₦10 to receive at least $0.01 CAD.');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const receivedCAD =
-                                srv.success && srv.converted !== undefined
-                                  ? Number(srv.converted)
-                                  : minorToMajorNumber(targetCadCents);
-
-                              const nextNgnKobo = srv.account?.ngnKobo || subtractMinorUnits(curNgnKobo, srcKobo);
-                              const nextCadCents = srv.account?.cadCents || addMinorUnits(curCadCents, targetCadCents);
-
-                              const txNow = Date.now();
-                              const newReceipts = Array.isArray(srv.account?.receipts)
-                                ? srv.account.receipts
-                                : [
-                                    {
-                                      id: `FX_IN_${txNow}`,
-                                      title: `FX Conversion from NGN`,
-                                      category: 'transfer' as const,
-                                      amount: receivedCAD,
-                                      date: new Date().toLocaleDateString('en-CA'),
-                                      type: 'credit' as const,
-                                      currency: 'CAD' as const,
-                                    },
-                                    {
-                                      id: `FX_OUT_${txNow}`,
-                                      title: `FX Conversion to CAD Account`,
-                                      category: 'transfer' as const,
-                                      amount: amt,
-                                      date: new Date().toLocaleDateString('en-GB'),
-                                      type: 'debit' as const,
-                                      currency: 'NGN' as const,
-                                    },
-                                    ...(Array.isArray(userProfile?.receipts) ? userProfile.receipts : []),
-                                  ];
-
-                              if (onCurrencyExchange) {
-                                onCurrencyExchange({
-                                  direction: 'ngn_to_cad',
-                                  sourceAmount: amt,
-                                  targetAmount: receivedCAD,
-                                  ngnKobo: nextNgnKobo,
-                                  cadCents: nextCadCents,
-                                  receipts: newReceipts,
-                                });
-                              } else if (userProfile) {
-                                persistProfileUpdate({
-                                  ...userProfile,
-                                  ngnKobo: nextNgnKobo,
-                                  cadCents: nextCadCents,
-                                  cashNaira: 0,
-                                  bankNaira: minorToMajorNumber(nextNgnKobo),
-                                  bankCAD: minorToMajorNumber(nextCadCents),
-                                  receipts: newReceipts,
-                                });
-                              }
-
-                              setFxModalOpen(false);
-                              onShowToast(`💱 Exchanged ₦${amt.toLocaleString()} NGN ➔ $${receivedCAD.toLocaleString()} CAD (Rate: ₦960.54)!`);
-                              onLogAction('finance', `FX NGN -> CAD: ₦${amt.toLocaleString()} -> $${receivedCAD.toLocaleString()} CAD`);
-                              triggerSound?.('success');
-                            } else {
-                              const curNgnKobo = parseMinorString(userProfile?.ngnKobo, moneyNGN);
-                              const curCadCents = parseMinorString(userProfile?.cadCents, userProfile?.bankCAD || 0);
-                              const srcCents = majorToMinor(amt);
-                              if (curCadCents < srcCents) {
-                                onShowToast('Insufficient CAD balance for currency exchange!');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const srv = await executeServerFxExchange({ direction: 'CAD_TO_NGN', amount: amt });
-                              if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
-                                onShowToast(srv.error);
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const { creditNgnKobo } = computeFxCadToNgn(srcCents, ECONOMY_CONFIG.cadToNgnRate);
-                              const targetNgnKobo = srv.convertedMinor ? BigInt(srv.convertedMinor) : creditNgnKobo;
-                              if (targetNgnKobo <= 0n) {
-                                onShowToast('Please enter at least $0.01 CAD to exchange.');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              const receivedNGN =
-                                srv.success && srv.converted !== undefined
-                                  ? Number(srv.converted)
-                                  : minorToMajorNumber(targetNgnKobo);
-
-                              const nextCadCents = srv.account?.cadCents || subtractMinorUnits(curCadCents, srcCents);
-                              const nextNgnKobo = srv.account?.ngnKobo || addMinorUnits(curNgnKobo, targetNgnKobo);
-
-                              const txNow = Date.now();
-                              const newReceipts = Array.isArray(srv.account?.receipts)
-                                ? srv.account.receipts
-                                : [
-                                    {
-                                      id: `FX_NGN_IN_${txNow}`,
-                                      title: `FX Conversion from CAD`,
-                                      category: 'transfer' as const,
-                                      amount: receivedNGN,
-                                      date: new Date().toLocaleDateString('en-GB'),
-                                      type: 'credit' as const,
-                                      currency: 'NGN' as const,
-                                    },
-                                    {
-                                      id: `FX_CAD_OUT_${txNow}`,
-                                      title: `FX Conversion to NGN Account`,
-                                      category: 'transfer' as const,
-                                      amount: amt,
-                                      date: new Date().toLocaleDateString('en-CA'),
-                                      type: 'debit' as const,
-                                      currency: 'CAD' as const,
-                                    },
-                                    ...(Array.isArray(userProfile?.receipts) ? userProfile.receipts : []),
-                                  ];
-
-                              if (onCurrencyExchange) {
-                                onCurrencyExchange({
-                                  direction: 'cad_to_ngn',
-                                  sourceAmount: amt,
-                                  targetAmount: receivedNGN,
-                                  ngnKobo: nextNgnKobo,
-                                  cadCents: nextCadCents,
-                                  receipts: newReceipts,
-                                });
-                              } else if (userProfile) {
-                                persistProfileUpdate({
-                                  ...userProfile,
-                                  ngnKobo: nextNgnKobo,
-                                  cadCents: nextCadCents,
-                                  cashNaira: 0,
-                                  bankNaira: minorToMajorNumber(nextNgnKobo),
-                                  bankCAD: minorToMajorNumber(nextCadCents),
-                                  receipts: newReceipts,
-                                });
-                              }
-
-                              setFxModalOpen(false);
-                              onShowToast(`💱 Exchanged $${amt.toLocaleString()} CAD ➔ ₦${receivedNGN.toLocaleString()} NGN (Rate: ₦960.54)!`);
-                              onLogAction('finance', `FX CAD -> NGN: $${amt.toLocaleString()} CAD -> ₦${receivedNGN.toLocaleString()}`);
-                              triggerSound?.('success');
-                            }
-                          }}
-                          className="flex-1 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-black text-xs shadow-lg cursor-pointer hover:scale-105 active:scale-95 transition-all"
-                        >
-                          Execute Exchange
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
+              <BankPhoneApp
+                userProfile={userProfile}
+                moneyNGN={moneyNGN}
+                currentStateId={activeStateKey}
+                persistProfileUpdate={persistProfileUpdate}
+                debitNGNProfile={debitNGNProfile}
+                onCurrencyExchange={onCurrencyExchange}
+                onLogAction={onLogAction}
+                onShowToast={onShowToast}
+                triggerSound={triggerSound}
+              />
             )}
 
             {/* =============================================================
@@ -4427,7 +3268,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                 type="button"
                                 onClick={() => {
                                   if (userCad < prop.weeklyRentCAD) {
-                                    onShowToast(`Insufficient CAD funds! Weekly rent is $${prop.weeklyRentCAD.toLocaleString()} CAD. Exchange NGN to CAD in Naija Pay.`);
+                                    onShowToast(`Insufficient CAD funds! Weekly rent is $${prop.weeklyRentCAD.toLocaleString()} CAD. Exchange NGN to CAD in BANK.`);
                                     triggerSound?.('alert');
                                     return;
                                   }
@@ -4472,7 +3313,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                 type="button"
                                 onClick={() => {
                                   if (userCad < prop.buyPriceCAD) {
-                                    onShowToast(`Insufficient CAD funds! Purchase price is $${prop.buyPriceCAD.toLocaleString()} CAD. Exchange NGN to CAD in Naija Pay.`);
+                                    onShowToast(`Insufficient CAD funds! Purchase price is $${prop.buyPriceCAD.toLocaleString()} CAD. Exchange NGN to CAD in BANK.`);
                                     triggerSound?.('alert');
                                     return;
                                   }
@@ -4661,7 +3502,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             type="button"
                             onClick={() => {
                               if (userCad < totalCAD) {
-                                onShowToast(`Insufficient CAD funds! Total is $${totalCAD} CAD (${f.costCAD} + ${deliveryFeeCAD} delivery). Exchange NGN to CAD in Naija Pay.`);
+                                onShowToast(`Insufficient CAD funds! Total is $${totalCAD} CAD (${f.costCAD} + ${deliveryFeeCAD} delivery). Exchange NGN to CAD in BANK.`);
                                 triggerSound?.('alert');
                                 return;
                               }
@@ -4844,7 +3685,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             type="button"
                             onClick={() => {
                               if (userCad < totalCAD) {
-                                onShowToast(`Insufficient CAD funds! Total is $${totalCAD} CAD (${item.priceCAD} + ${deliveryFeeCAD} delivery). Exchange NGN to CAD in Naija Pay.`);
+                                onShowToast(`Insufficient CAD funds! Total is $${totalCAD} CAD (${item.priceCAD} + ${deliveryFeeCAD} delivery). Exchange NGN to CAD in BANK.`);
                                 triggerSound?.('alert');
                                 return;
                               }
@@ -5327,7 +4168,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                         return;
                                       }
                                       if (userCad < crs.feeCAD) {
-                                        onShowToast(`Insufficient CAD! Course costs $${crs.feeCAD.toLocaleString()} CAD. Convert funds in Naija Pay.`);
+                                        onShowToast(`Insufficient CAD! Course costs $${crs.feeCAD.toLocaleString()} CAD. Convert funds in BANK.`);
                                         triggerSound?.('alert');
                                         return;
                                       }
@@ -6886,70 +5727,147 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   });
 
                   const handlePurchaseLaptop = async (lap: LaptopCatalogItem) => {
+                    if (laptopPurchaseLockRef.current || laptopBusy) return;
+                    if ((userProfile?.ownedLaptops || []).includes(lap.id)) {
+                      onShowToast(`You already own ${lap.name}! Open Inventory or Laptop OS.`);
+                      triggerSound?.('alert');
+                      return;
+                    }
                     const isCanada = activeStateKey === 'canada';
                     const priceNGN = Number(lap.priceNGN || 0);
                     const priceCAD = Number(lap.priceCAD || 0);
-                    setLaptopBusy(true);
-                    try {
-                      const headers = await getAuthBearerHeaders();
-                      const resp = await fetch('/api/laptops/buy', {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify({
-                          laptopId: lap.id,
-                          currency: isCanada ? 'CAD' : 'NGN',
-                          requestId: createRequestId('lap'),
-                        }),
-                      });
-                      const data = await resp.json();
-                      if (resp.ok && data.success && data.account) {
-                        if (userProfile) {
-                          persistProfileUpdate({
-                            ...userProfile,
-                            ngnKobo: data.account.ngnKobo ?? userProfile.ngnKobo,
-                            cadCents: data.account.cadCents ?? userProfile.cadCents,
-                            cashNaira: 0,
-                            bankNaira: data.account.bankNaira ?? userProfile.bankNaira,
-                            bankCAD: data.account.bankCAD ?? userProfile.bankCAD,
-                            ownedLaptops: data.account.ownedLaptops ?? userProfile.ownedLaptops,
-                            activeLaptopId: data.account.activeLaptopId ?? lap.id,
-                            receipts: data.account.receipts ?? userProfile.receipts,
-                          });
-                        }
-                        setSelectedLaptopSpec(null);
-                        onShowToast(`Purchased ${lap.name}! Open Laptop OS from dock or below.`);
-                        triggerSound?.('success');
-                        return;
-                      }
-                      if (resp.status >= 400 && resp.status < 500 && data?.error) {
-                        onShowToast(data.error);
+                    if (isCanada) {
+                      if (getEffectiveCAD() < priceCAD) {
+                        onShowToast(`Insufficient CAD funds! Requires $${priceCAD.toLocaleString()} CAD.`);
                         triggerSound?.('alert');
                         return;
                       }
-                      // Fallback unified wallet debit if server unavailable
-                      const nextOwned = [...new Set([...(userProfile?.ownedLaptops || []), lap.id])];
+                    } else {
+                      if (parseMinorString(userProfile?.ngnKobo, moneyNGN) < majorToMinor(priceNGN)) {
+                        onShowToast(`Insufficient funds! Requires ${formatNaira(priceNGN)}.`);
+                        triggerSound?.('alert');
+                        return;
+                      }
+                    }
+
+                    laptopPurchaseLockRef.current = true;
+                    setLaptopBusy(true);
+                    const invLabel = `${lap.name} (Laptop)`;
+                    const reqId = createRequestId('lap');
+                    try {
+                      if (auth.currentUser && userProfile) {
+                        await syncEconomyAccount(userProfile).catch(() => {});
+                      }
+                      const headers = await getAuthBearerHeaders();
+                      if (headers.Authorization) {
+                        const resp = await fetch('/api/laptops/buy', {
+                          method: 'POST',
+                          headers,
+                          body: JSON.stringify({
+                            laptopId: lap.id,
+                            currency: isCanada ? 'CAD' : 'NGN',
+                            requestId: reqId,
+                            profileHint: userProfile
+                              ? {
+                                  username: userProfile.username,
+                                  walletAccountNumber: userProfile.walletAccountNumber,
+                                  spawnStateId: userProfile.spawnStateId,
+                                  ngnKobo: userProfile.ngnKobo,
+                                  cadCents: userProfile.cadCents,
+                                  bankNaira: userProfile.bankNaira,
+                                  bankCAD: userProfile.bankCAD,
+                                  ownedLaptops: userProfile.ownedLaptops,
+                                  inventory: userProfile.inventory,
+                                }
+                              : {},
+                          }),
+                        });
+                        const rawText = await resp.text();
+                        let data: any = null;
+                        try {
+                          data = rawText ? JSON.parse(rawText) : null;
+                        } catch {
+                          data = null;
+                        }
+
+                        if (resp.ok && data?.success && data?.account) {
+                          if (userProfile) {
+                            const mergedInventory = Array.from(
+                              new Set([
+                                invLabel,
+                                ...(Array.isArray(data.account.inventory) ? data.account.inventory : []),
+                                ...(Array.isArray(userProfile.inventory) ? userProfile.inventory : []),
+                              ])
+                            );
+                            const mergedOwnedLaptops = Array.from(
+                              new Set([
+                                ...(Array.isArray(data.account.ownedLaptops) ? data.account.ownedLaptops : []),
+                                ...(Array.isArray(userProfile.ownedLaptops) ? userProfile.ownedLaptops : []),
+                                lap.id,
+                              ])
+                            );
+                            persistProfileUpdate({
+                              ...userProfile,
+                              ngnKobo: data.account.ngnKobo ?? userProfile.ngnKobo,
+                              cadCents: data.account.cadCents ?? userProfile.cadCents,
+                              cashNaira: 0,
+                              bankNaira: data.account.bankNaira ?? userProfile.bankNaira,
+                              bankCAD: data.account.bankCAD ?? userProfile.bankCAD,
+                              ownedLaptops: mergedOwnedLaptops,
+                              activeLaptopId: data.account.activeLaptopId || lap.id,
+                              inventory: mergedInventory,
+                              receipts: data.account.receipts ?? userProfile.receipts,
+                            });
+                          }
+                          setSelectedLaptopSpec(null);
+                          onShowToast(`Purchased ${lap.name}! Added to Inventory & ready for Laptop OS or House Decor.`);
+                          onLogAction('finance', `Purchased laptop ${lap.name} from Device Store.`);
+                          triggerSound?.('success');
+                          return;
+                        }
+
+                        if (resp.status >= 400 && resp.status < 500) {
+                          onShowToast(data?.error || 'Could not complete laptop purchase.');
+                          triggerSound?.('alert');
+                          return;
+                        }
+                      }
+
+                      // Verified local/guest fallback only when unauthenticated or server unreachable (5xx)
+                      const nextOwned = Array.from(new Set([...(userProfile?.ownedLaptops || []), lap.id]));
+                      const nextInv = Array.from(new Set([invLabel, ...(Array.isArray(userProfile?.inventory) ? userProfile.inventory : [])]));
                       if (isCanada) {
-                        if (getEffectiveCAD() < priceCAD) {
+                        const ok = debitCADProfile(priceCAD, {
+                          ownedLaptops: nextOwned,
+                          activeLaptopId: lap.id,
+                          inventory: nextInv,
+                        });
+                        if (!ok) {
                           onShowToast(`Insufficient CAD funds! Requires $${priceCAD.toLocaleString()} CAD.`);
                           triggerSound?.('alert');
                           return;
                         }
-                        debitCADProfile(priceCAD, { ownedLaptops: nextOwned, activeLaptopId: lap.id });
                       } else {
-                        if (parseMinorString(userProfile?.ngnKobo, moneyNGN) < majorToMinor(priceNGN)) {
+                        const ok = debitNGNProfile(priceNGN, {
+                          ownedLaptops: nextOwned,
+                          activeLaptopId: lap.id,
+                          inventory: nextInv,
+                        });
+                        if (!ok) {
                           onShowToast(`Insufficient funds! Requires ${formatNaira(priceNGN)}.`);
                           triggerSound?.('alert');
                           return;
                         }
-                        debitNGNProfile(priceNGN, { ownedLaptops: nextOwned, activeLaptopId: lap.id });
                       }
                       setSelectedLaptopSpec(null);
-                      onShowToast(`Purchased ${lap.name}! Laptop OS unlocked.`);
+                      onShowToast(`Purchased ${lap.name}! Added to Inventory & Laptop OS unlocked.`);
+                      onLogAction('finance', `Purchased laptop ${lap.name} from Device Store.`);
                       triggerSound?.('success');
                     } catch {
-                      onShowToast('Could not complete laptop purchase. Please retry.');
+                      onShowToast('Could not complete laptop purchase. No funds were deducted.');
                       triggerSound?.('alert');
                     } finally {
+                      laptopPurchaseLockRef.current = false;
                       setLaptopBusy(false);
                     }
                   };
@@ -7458,7 +6376,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             onClick={() => {
                               const userCad = getEffectiveCAD();
                               if (userCad < item.priceCAD) {
-                                onShowToast(`Insufficient Canadian Dollars! Requires $${item.priceCAD.toLocaleString()} CAD. Exchange NGN to CAD in Naija Pay.`);
+                                onShowToast(`Insufficient Canadian Dollars! Requires $${item.priceCAD.toLocaleString()} CAD. Exchange NGN to CAD in BANK.`);
                                 triggerSound?.('alert');
                                 return;
                               }
@@ -8702,7 +7620,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           onClick={() => {
                             const userCad = getEffectiveCAD();
                             if (userCad < veh.priceCAD) {
-                              onShowToast(`Insufficient Canadian Dollars! Requires $${veh.priceCAD.toLocaleString()} CAD. Exchange NGN to CAD in Naija Pay.`);
+                              onShowToast(`Insufficient Canadian Dollars! Requires $${veh.priceCAD.toLocaleString()} CAD. Exchange NGN to CAD in BANK.`);
                               triggerSound?.('alert');
                               return;
                             }

@@ -48,6 +48,7 @@ import {
 } from './interior3d/interiorLayouts';
 import { CharacterCustomizer } from './CharacterCustomizer';
 import { BUY_MODE_FURNITURE_CATALOG } from '../data/assetsData';
+import { LAPTOP_CATALOG } from '../data/laptopCatalog';
 import { EXPANDED_CHOWDECK } from '../data/expandedLifeData';
 import {
   CLOTHING_SHOP_CATALOG,
@@ -83,7 +84,8 @@ export interface InteriorViewProps {
   }) => void;
   onUpdateMoney?: (deltaNGN: number, deltaUSD?: number) => void;
   onUpdateUserProfile?: (updatedProfile: UserProfile) => void;
-  onOpenPhoneApp?: (app: 'bank' | 'jobs' | 'properties' | 'immigration') => void;
+  onOpenPhoneApp?: (app: 'bank' | 'jobs' | 'properties' | 'immigration' | 'my_school' | 'my_dealership') => void;
+  onOpenLaptopOS?: () => void;
   onShowToast: (message: string) => void;
   triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
 }
@@ -159,6 +161,7 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
   onUpdateMoney,
   onUpdateUserProfile,
   onOpenPhoneApp,
+  onOpenLaptopOS,
   onShowToast,
   triggerSound,
 }) => {
@@ -445,6 +448,10 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
       }
       case 'study_desk': {
         onUpdateStats({ energy: -10, happiness: 20 });
+        if (location.id.startsWith('usr_school_') && onOpenPhoneApp) {
+          onOpenPhoneApp('my_school');
+          return;
+        }
         showActionBanner('📚 Studied research journals & lecture notes (+20 Joy, Sharp Mind)!');
         triggerSound?.('stamp');
         return;
@@ -493,8 +500,25 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
       }
       case 'showroom_car': {
         onUpdateStats({ happiness: 15 });
-        showActionBanner('🚘 Inspected showroom vehicle! Open Auto Mart on your phone to finance or purchase.');
+        if (location.id.startsWith('usr_dealership_') && onOpenPhoneApp) {
+          onOpenPhoneApp('my_dealership');
+          return;
+        }
+        showActionBanner('🚘 Inspected showroom vehicle! Open Auto Mart or My Dealership on your phone.');
         triggerSound?.('coin');
+        return;
+      }
+      case 'open_laptop': {
+        const lid = prop.furnitureId?.startsWith('laptop_') ? prop.furnitureId.replace('laptop_', '') : '';
+        if (lid && userProfile && onUpdateUserProfile && userProfile.activeLaptopId !== lid) {
+          onUpdateUserProfile({ ...userProfile, activeLaptopId: lid });
+        }
+        if (onOpenLaptopOS) {
+          triggerSound?.('success');
+          onOpenLaptopOS();
+        } else {
+          showActionBanner('💻 Laptop powered on!');
+        }
         return;
       }
     }
@@ -588,6 +612,11 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
     const ownedIds = userProfile?.furnitureBought || [];
     return BUY_MODE_FURNITURE_CATALOG.filter((item) => ownedIds.includes(item.id));
   }, [userProfile?.furnitureBought]);
+
+  const ownedLaptopList = useMemo(() => {
+    const ids = Array.isArray(userProfile?.ownedLaptops) ? userProfile.ownedLaptops : [];
+    return LAPTOP_CATALOG.filter((lap) => ids.includes(lap.id));
+  }, [userProfile?.ownedLaptops]);
 
   const avatar = userProfile?.avatar || DEFAULT_AVATAR;
 
@@ -799,6 +828,38 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
                     >
                       <span className="truncate">{f.icon} {f.name}</span>
                       <span className="text-emerald-400 text-[10px] font-mono shrink-0 ml-2">+ Place</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Owned Laptops Placement List */}
+            <div>
+              <span className="text-[10px] font-mono uppercase text-zinc-400 block mb-1">
+                Place Owned Laptops ({ownedLaptopList.length})
+              </span>
+              {ownedLaptopList.length === 0 ? (
+                <p className="text-[11px] text-zinc-500 p-2 rounded-xl bg-zinc-900 border border-zinc-800">
+                  Buy any laptop from Phone -&gt; Device Store to place a 3D workstation inside your house.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                  {ownedLaptopList.map((lap) => (
+                    <button
+                      key={lap.id}
+                      type="button"
+                      onClick={() => handlePlaceFurniture(`laptop_${lap.id}`, lap.name, 'luxury')}
+                      className="w-full text-left px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-bold text-zinc-100 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="truncate flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
+                          style={{ backgroundColor: lap.color || '#10b981' }}
+                        />
+                        <span className="truncate">{lap.name}</span>
+                      </span>
+                      <span className="text-emerald-400 text-[10px] font-mono shrink-0 ml-2">+ Place Desk</span>
                     </button>
                   ))}
                 </div>

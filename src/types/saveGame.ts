@@ -51,6 +51,8 @@ export interface TerminalEvent {
   text: string;
 }
 
+import type { StreetProgressionState } from './streetEncounters';
+
 export interface SavedGameState {
   version: number;
   savedAt: string;
@@ -82,5 +84,6 @@ export interface SavedGameState {
   skills: string[];
   travelHistory: string[];
   migratedToNigeriaOriginalStateV1?: boolean;
+  streetProgression?: StreetProgressionState;
   terminalLogs: TerminalEvent[];
 }

@@ -81,6 +81,7 @@ import {
   DeviceOptimizationProfile,
 } from './components/DeviceOptimizationLoader';
 import { ServerSyncLoader } from './components/ServerSyncLoader';
+import { HomeScreen, AuthEntryMode } from './components/HomeScreen';
 import { auth, db } from './firebase';
 import { collection, doc, getDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { isStrictOwnerIdentity } from './utils/authValidation';
@@ -95,8 +96,22 @@ import {
   syncGameSaveToCloud,
   syncProfileToCloud,
 } from './services/firebaseAccountService';
-import { syncEconomyAccount } from './services/economyService';
+import {
+  fetchStreetEncountersState,
+  resolveStreetEncounterServer,
+  syncEconomyAccount,
+} from './services/economyService';
 import { realtimeClient } from './services/realtimeClient';
+import {
+  EncounterResolutionPayload,
+  SharedWorldStreetEvent,
+  StreetProgressionState,
+} from './types/streetEncounters';
+import {
+  applyProgressionEffects,
+  getDefaultStreetProgression,
+  normalizeStreetProgression,
+} from './utils/streetEncounterEngine';
 import {
   OWNER_INITIAL_NGN_KOBO,
   OWNER_INITIAL_CAD_CENTS,
@@ -1067,6 +1082,10 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [lastAutoSaveTime, setLastAutoSaveTime] = useState<string>('');
   const [nepaPopup, setNepaPopup] = useState<{ message: string; subMessage: string; hasSolar: boolean } | null>(null);
+  const [streetProgression, setStreetProgression] = useState<StreetProgressionState>(() =>
+    getDefaultStreetProgression()
+  );
+  const [sharedStreetEvent, setSharedStreetEvent] = useState<SharedWorldStreetEvent | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -1684,6 +1703,41 @@ export default function App() {
     showToast(`Now driving ${vehicle.name}!`);
   };
 
+  const handleAcquireDealershipVehicle = (vehicle: VehicleAsset, updatedAccount?: any) => {
+    const ownedVeh: VehicleAsset = { ...vehicle, isOwned: true };
+    setOwnedVehicles((prev) => [...prev.filter((v) => v.id !== ownedVeh.id), ownedVeh]);
+    setActiveVehicle(ownedVeh);
+    setHappiness((h) => Math.min(100, h + 25));
+    setCurrentUser((prev) => {
+      if (!prev) return prev;
+      const nextNgnKobo = updatedAccount?.ngnKobo ?? prev.ngnKobo;
+      const nextCadCents = updatedAccount?.cadCents ?? prev.cadCents;
+      const nextInv = Array.isArray(updatedAccount?.inventory)
+        ? updatedAccount.inventory
+        : [...(prev.inventory || []), `${ownedVeh.name} Key`];
+      const next: UserProfile = {
+        ...prev,
+        ngnKobo: nextNgnKobo,
+        cadCents: nextCadCents,
+        bankNaira: typeof updatedAccount?.ngnMajor === 'number' ? updatedAccount.ngnMajor : prev.bankNaira,
+        bankCAD: typeof updatedAccount?.cadMajor === 'number' ? updatedAccount.cadMajor : prev.bankCAD,
+        receipts: Array.isArray(updatedAccount?.receipts) ? updatedAccount.receipts : prev.receipts,
+        inventory: Array.from(new Set(nextInv)),
+      };
+      saveSession(next);
+      return next;
+    });
+    if (updatedAccount) {
+      setWallet((w) => ({
+        ...w,
+        NGN: typeof updatedAccount.ngnMajor === 'number' ? updatedAccount.ngnMajor : w.NGN,
+        CAD: typeof updatedAccount.cadMajor === 'number' ? updatedAccount.cadMajor : w.CAD,
+      }));
+    }
+    addLog('lifestyle', `Dealership Purchase: ${ownedVeh.name} added to Garage (+25% Joy).`);
+    triggerSound('coin');
+  };
+
   const handleInvest = (assetId: string, amount: number) => {
     if (amount <= 0 || wallet.NGN < amount) {
       showToast('Insufficient funds for investment placement.');
@@ -1784,6 +1838,8 @@ export default function App() {
 
   const [showClinicModal, setShowClinicModal] = useState(false);
   const [showNewGameModal, setShowNewGameModal] = useState(false);
+  const [hasEnteredWorld, setHasEnteredWorld] = useState(false);
+  const [authEntryMode, setAuthEntryMode] = useState<AuthEntryMode | null>(null);
   const [showInterstateModal, setShowInterstateModal] = useState(false);
 
   // Smuggling Outcome Modal
@@ -3060,6 +3116,7 @@ export default function App() {
       visas,
       skills,
       travelHistory,
+      streetProgression,
       terminalLogs,
     };
   }, [
@@ -3089,6 +3146,7 @@ export default function App() {
     visas,
     skills,
     travelHistory,
+    streetProgression,
     terminalLogs,
   ]);
 
@@ -3140,6 +3198,9 @@ export default function App() {
     });
     setSkills(saved.skills || []);
     setTravelHistory(saved.travelHistory || []);
+    if (saved.streetProgression) {
+      setStreetProgression(normalizeStreetProgression(saved.streetProgression));
+    }
     if (Array.isArray(saved.ownedProperties)) setOwnedProperties(saved.ownedProperties);
     if (saved.activeHome !== undefined) setActiveHome(saved.activeHome);
     if (Array.isArray(saved.ownedVehicles)) setOwnedVehicles(saved.ownedVehicles);
@@ -3815,11 +3876,122 @@ export default function App() {
           triggerSound('coin');
         }
       }
+      if (evt.type === 'street:world_event' && evt.event) {
+        setSharedStreetEvent(evt.event as SharedWorldStreetEvent);
+      }
     });
     return () => {
       unsub();
+      realtimeClient.disconnect();
     };
   }, [currentUser?.username, currentUser?.uid, showToast, triggerSound]);
+
+  // Synchronize Street Encounters progression & live shared world event for the active state
+  useEffect(() => {
+    let active = true;
+    fetchStreetEncountersState(currentState.id).then((res) => {
+      if (!active || !res.success) return;
+      if (res.sharedEvent) setSharedStreetEvent(res.sharedEvent);
+      if (res.progression) {
+        setStreetProgression(normalizeStreetProgression(res.progression));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentState.id, currentUser?.uid]);
+
+  const handleResolveStreetEncounter = useCallback(
+    async (payload: EncounterResolutionPayload): Promise<{ ok: boolean; error?: string }> => {
+      if (streetProgression.completedRequestIds.includes(payload.requestId)) {
+        return { ok: true };
+      }
+
+      let resolvedViaServer = false;
+      if (currentUser?.uid) {
+        const srv = await resolveStreetEncounterServer(payload);
+        if (srv.success) {
+          resolvedViaServer = true;
+          if (srv.progression) {
+            setStreetProgression(normalizeStreetProgression(srv.progression));
+          } else {
+            setStreetProgression((prev) => applyProgressionEffects(prev, payload));
+          }
+          if (srv.account) {
+            setCurrentUser((prev) => {
+              if (!prev) return prev;
+              const updated = ensureProfileWithMinorUnits({
+                ...prev,
+                ngnKobo: srv.account.ngnKobo || prev.ngnKobo,
+                cadCents: srv.account.cadCents || prev.cadCents,
+                receipts: srv.account.receipts || prev.receipts,
+              });
+              setWallet((w) => ({
+                ...w,
+                NGN: minorToMajorNumber(updated.ngnKobo || '0'),
+                CAD: minorToMajorNumber(updated.cadCents || '0'),
+              }));
+              saveSession(updated);
+              return updated;
+            });
+          }
+        } else if (srv.error !== 'Offline / unauthenticated session') {
+          return { ok: false, error: srv.error || 'Street transaction failed.' };
+        }
+      }
+
+      if (!resolvedViaServer) {
+        const ngnDelta = payload.currency === 'NGN' ? payload.moneyDeltaMajor : 0;
+        const cadDelta = payload.currency === 'CAD' ? payload.moneyDeltaMajor : 0;
+        if (ngnDelta !== 0 || cadDelta !== 0) {
+          applyMinorDelta(ngnDelta, 0, {
+            title: `Street: ${payload.title}`,
+            category: 'street_encounter',
+            currency: payload.currency,
+            deltaCADMajor: cadDelta,
+          });
+        }
+        setStreetProgression((prev) => applyProgressionEffects(prev, payload));
+      }
+
+      // Apply stat & inventory updates consistently
+      const se = payload.statEffects || {};
+      if (se.energy) setEnergy((e) => Math.max(0, Math.min(100, e + se.energy!)));
+      if (se.hunger) setHunger((h) => Math.max(0, Math.min(100, h + se.hunger!)));
+      if (se.thirst) setThirst((t) => Math.max(0, Math.min(100, t + se.thirst!)));
+      if (se.health) setHealth((hl) => Math.max(0, Math.min(100, hl + se.health!)));
+      if (se.happiness) setHappiness((hp) => Math.max(0, Math.min(100, hp + se.happiness!)));
+
+      if (payload.addItemToInventory || payload.removeItemFromInventory) {
+        setCurrentUser((prev) => {
+          if (!prev) return prev;
+          let nextInv = Array.isArray(prev.inventory) ? [...prev.inventory] : [];
+          if (payload.removeItemFromInventory) {
+            const idx = nextInv.indexOf(payload.removeItemFromInventory);
+            if (idx >= 0) nextInv.splice(idx, 1);
+          }
+          if (payload.addItemToInventory) {
+            nextInv.unshift(payload.addItemToInventory);
+          }
+          const updated = { ...prev, inventory: nextInv.slice(0, 100) };
+          saveSession(updated);
+          if (updated.uid) {
+            syncProfileToCloud(updated.uid, { inventory: updated.inventory }).catch(() => {});
+          }
+          return updated;
+        });
+      }
+
+      if (payload.actionId !== 'leave') {
+        addLog('lifestyle', `Street Encounter (${payload.npcName}): ${payload.title} — ${payload.narrative}`);
+        showToast(payload.title);
+        triggerSound(payload.moneyDeltaMajor < 0 ? 'stamp' : 'coin');
+      }
+
+      return { ok: true };
+    },
+    [streetProgression.completedRequestIds, currentUser?.uid, applyMinorDelta, addLog, showToast, triggerSound]
+  );
 
   // Live Firestore transfer_inbox listener so incoming player-to-player transfers credit instantly across devices
   useEffect(() => {
@@ -3904,6 +4076,8 @@ export default function App() {
     setPendingVerificationEmail(null);
     setPendingGoogleCompletionEmail(null);
     setSuspendedNoticeReason(null);
+    setHasEnteredWorld(false);
+    setAuthEntryMode(null);
     setCurrentUser(null);
     showToast('Logged out cleanly. Your progress has been saved to the cloud.');
   };
@@ -3975,23 +4149,72 @@ export default function App() {
   }
 
   /* =========================================================================
-     AUTH GATEKEEPER: IF NOT LOGGED IN, RENDER AUTH PORTAL!
+     HOME SCREEN & AUTH GATEKEEPER
+     Logged-in users land on the Home Screen with CONTINUE LIFE;
+     Logged-out users see the Home Screen landing view or AuthPortal.
      ========================================================================= */
-  if (!currentUser) {
+  const shouldShowAuthPortal =
+    !currentUser &&
+    Boolean(
+      authEntryMode ||
+        pendingVerificationEmail ||
+        pendingGoogleCompletionEmail ||
+        suspendedNoticeReason
+    );
+
+  if (shouldShowAuthPortal) {
     return (
       <div className="fixed inset-0 w-screen h-screen min-h-[100dvh] bg-black overflow-hidden flex items-center justify-center select-none">
         <AuthPortal
+          initialMode={authEntryMode || 'login'}
           initialVerificationEmail={pendingVerificationEmail}
           initialGoogleCompletionEmail={pendingGoogleCompletionEmail}
           initialSuspendedReason={suspendedNoticeReason}
+          onBackToHome={() => {
+            setAuthEntryMode(null);
+            setPendingVerificationEmail(null);
+            setPendingGoogleCompletionEmail(null);
+            setSuspendedNoticeReason(null);
+          }}
           onAuthSuccess={(profile, spawnState, cloudSave) => {
             setPendingGoogleCompletionEmail(null);
             setPendingVerificationEmail(null);
+            setAuthEntryMode(null);
+            setHasEnteredWorld(true);
             applyAuthenticatedSession(profile, spawnState, cloudSave);
           }}
           triggerSound={(t: any) => triggerSound(t === 'success' ? 'coin' : t)}
         />
       </div>
+    );
+  }
+
+  if (!currentUser || !hasEnteredWorld) {
+    return (
+      <HomeScreen
+        currentUser={currentUser}
+        currentState={currentState as any}
+        locationMode={locationMode}
+        energy={energy}
+        hunger={hunger}
+        health={health}
+        happiness={happiness}
+        ownedPropertiesCount={ownedProperties.length}
+        ownedVehiclesCount={ownedVehicles.length}
+        ownedBusinessesCount={
+          Array.isArray(currentUser?.ownedBusinesses) ? currentUser.ownedBusinesses.length : 0
+        }
+        cloudSyncStatus={cloudSyncStatus}
+        isMusicMuted={isMusicMuted}
+        onToggleMusicMute={handleToggleMusicMute}
+        onTriggerCloudSync={() => performCloudSaveSync(currentUser)}
+        onContinueLife={() => setHasEnteredWorld(true)}
+        onStartNewLife={handleNewGame}
+        onLogout={handleLogout}
+        onOpenAuth={(mode) => setAuthEntryMode(mode)}
+        onShowToast={showToast}
+        onImportedSaveReload={() => window.location.reload()}
+      />
     );
   }
 
@@ -4060,8 +4283,8 @@ export default function App() {
           addLog(
             'finance',
             direction === 'ngn_to_cad'
-              ? `Naija Pay FX: Exchanged ₦${sourceAmount.toLocaleString()} NGN ➔ $${targetAmount.toLocaleString()} CAD.`
-              : `Naija Pay FX: Exchanged $${sourceAmount.toLocaleString()} CAD ➔ ₦${targetAmount.toLocaleString()} NGN.`
+              ? `BANK FX: Exchanged ₦${sourceAmount.toLocaleString()} NGN ➔ $${targetAmount.toLocaleString()} CAD.`
+              : `BANK FX: Exchanged $${sourceAmount.toLocaleString()} CAD ➔ ₦${targetAmount.toLocaleString()} NGN.`
           );
         }}
         cloudSyncStatus={cloudSyncStatus}
@@ -4087,6 +4310,7 @@ export default function App() {
         activeVehicle={activeVehicle}
         onSelectActiveVehicle={handleSelectActiveVehicle}
         onBuyVehicle={handleBuyVehicle}
+        onAcquireDealershipVehicle={handleAcquireDealershipVehicle}
         investments={investments}
         onInvest={handleInvest}
         onLiquidateInvestment={handleLiquidateInvestment}
@@ -4151,6 +4375,9 @@ export default function App() {
         onLogAction={(category, text) => addLog(category === 'social' ? 'lifestyle' : (category as any), text)}
         onShowToast={showToast}
         triggerSound={(t: any) => triggerSound(t === 'success' ? 'coin' : t)}
+        streetProgression={streetProgression}
+        sharedStreetEvent={sharedStreetEvent}
+        onResolveStreetEncounter={handleResolveStreetEncounter}
       />
 
       {/* Synchronized Server Background Broadcast Audio */}

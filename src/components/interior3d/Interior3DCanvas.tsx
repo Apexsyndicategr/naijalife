@@ -618,6 +618,35 @@ function createPropMesh(spec: InteractivePropSpec, accentHex: number): THREE.Gro
     const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.58, 1.4), glassMat);
     cabin.position.set(-0.15, 1.25, 0);
     g.add(plinth, body, cabin);
+  } else if (t === 'laptop_desk') {
+    const legGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.76, 8);
+    for (const [lx, lz] of [
+      [-spec.w / 2 + 0.1, -spec.d / 2 + 0.1],
+      [spec.w / 2 - 0.1, -spec.d / 2 + 0.1],
+      [-spec.w / 2 + 0.1, spec.d / 2 - 0.1],
+      [spec.w / 2 - 0.1, spec.d / 2 - 0.1],
+    ]) {
+      const leg = new THREE.Mesh(legGeo, darkMat);
+      leg.position.set(lx, 0.38, lz);
+      g.add(leg);
+    }
+    const tabletop = new THREE.Mesh(new THREE.BoxGeometry(spec.w, 0.07, spec.d), woodMat);
+    tabletop.position.y = 0.78;
+    const laptopChassisMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.28, metalness: 0.72 });
+    const baseDeck = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.028, 0.38), laptopChassisMat);
+    baseDeck.position.set(0, 0.83, 0.04);
+    const keyboard = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.008, 0.2), darkMat);
+    keyboard.position.set(0, 0.846, 0.0);
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.36, 0.022), laptopChassisMat);
+    lid.position.set(0, 1.0, -0.16);
+    lid.rotation.x = -0.22;
+    const display = new THREE.Mesh(
+      new THREE.BoxGeometry(0.51, 0.31, 0.008),
+      new THREE.MeshStandardMaterial({ color: 0x052e16, emissive: 0x10b981, emissiveIntensity: 0.75 })
+    );
+    display.position.set(0, 1.0, -0.145);
+    display.rotation.x = -0.22;
+    g.add(tabletop, baseDeck, keyboard, lid, display);
   }
 
   return finalize();

@@ -22,6 +22,12 @@ import {
   parseMinorString,
   subtractMinorUnits,
 } from '../utils/bigMoney.ts';
+export {
+  majorToMinor,
+  minorToMajorNumber,
+  parseMinorString,
+  parseMinorString as parseMinor,
+};
 import { getEligibleWatSettlementDates, getWatClock } from './watTime.ts';
 import { realtimeHub } from './realtimeHub.ts';
 
@@ -70,6 +76,8 @@ export interface ServerEconomyAccount {
   ownedClothing: string[];
   ownedHairstyles: string[];
   furnitureBought: string[];
+  inventory?: string[];
+  ownedVehicles?: any[];
   ownedDocuments: any[];
   ownedLaptops: string[];
   activeLaptopId: string;
@@ -248,6 +256,114 @@ export class EconomyEngine {
       this.store.uidByAccountNumber[clean] ||
       this.store.uidByUsername[clean.toLowerCase()];
     return uid ? this.store.accountsByUid[uid] : undefined;
+  }
+
+  public getAccount(uid: string): ServerEconomyAccount | undefined {
+    return this.store.accountsByUid[uid];
+  }
+
+  public findAccountByUsernameOrWallet(identifier: string): ServerEconomyAccount | undefined {
+    return this.resolveAccount(identifier);
+  }
+
+  public ensureAccount(params: { uid: string; username?: string; isOwner?: boolean }): ServerEconomyAccount {
+    let acc = this.store.accountsByUid[params.uid];
+    if (acc) {
+      ensureAccountMinorUnits(acc, Boolean(params.isOwner ?? acc.isOwner));
+      return acc;
+    }
+    const cleanUsername = String(params.username || `citizen_${params.uid.slice(0, 6)}`).replace(/^@/, '').trim() || `citizen_${params.uid.slice(0, 6)}`;
+    const unameLower = cleanUsername.toLowerCase();
+    const walletAccountNumber = this.generateAccountNumber(params.uid);
+    acc = {
+      uid: params.uid,
+      username: cleanUsername,
+      usernameLower: unameLower,
+      walletAccountNumber,
+      isOwner: Boolean(params.isOwner),
+      ngnKobo: '0',
+      cadCents: '0',
+      savingsNgnKobo: '0',
+      savingsCadCents: '0',
+      bankNaira: 0,
+      cashNaira: 0,
+      bankCAD: 0,
+      savingsBalanceNGN: 0,
+      savingsCAD: 0,
+      loanBalanceNGN: 0,
+      spawnStateId: 'lagos',
+      lastLocationStateId: 'lagos',
+      currentCountry: 'Nigeria',
+      migratedToNigeriaOriginalStateV1: true,
+      immigrationStatus: 'citizen',
+      ownedClothing: [],
+      ownedHairstyles: [],
+      furnitureBought: [],
+      ownedDocuments: [],
+      ownedLaptops: [],
+      activeLaptopId: '',
+      codingXp: 0,
+      codingLevel: 1,
+      completedCodingChallenges: [],
+      completedCyberMissions: [],
+      businesses: [],
+      receipts: [],
+      alerts: [],
+      lastBusinessCollectByDate: {},
+      predictionPoints: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    ensureAccountMinorUnits(acc, Boolean(params.isOwner));
+    this.store.accountsByUid[params.uid] = acc;
+    if (unameLower && !this.store.uidByUsername[unameLower]) {
+      this.store.uidByUsername[unameLower] = params.uid;
+    }
+    this.store.uidByAccountNumber[walletAccountNumber] = params.uid;
+    return acc;
+  }
+
+  public debit(params: {
+    uid: string;
+    currency: 'NGN' | 'CAD';
+    amountMinor: bigint;
+    title: string;
+    category: string;
+    counterparty?: string;
+    requestId?: string;
+    persist?: boolean;
+  }) {
+    return this.debitMinor({
+      uid: params.uid,
+      currency: params.currency,
+      amountMinor: params.amountMinor,
+      title: params.title,
+      category: params.category,
+      recipientOrSender: params.counterparty,
+      requestId: params.requestId,
+      persist: params.persist,
+    });
+  }
+
+  public credit(params: {
+    uid: string;
+    currency: 'NGN' | 'CAD';
+    amountMinor: bigint;
+    title: string;
+    category: string;
+    counterparty?: string;
+    requestId?: string;
+    persist?: boolean;
+  }) {
+    return this.creditMinor({
+      uid: params.uid,
+      currency: params.currency,
+      amountMinor: params.amountMinor,
+      title: params.title,
+      category: params.category,
+      recipientOrSender: params.counterparty,
+      requestId: params.requestId,
+      persist: params.persist,
+    });
   }
 
   public debitMinor(params: {

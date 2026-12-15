@@ -350,12 +350,22 @@ export class CityBuildingBuilder {
       this.addPart(archGroup, this.unitSphere, domeMat, 2.35, 2.2, 2.35, 0, 5.2, -0.4, shadows, true);
       topHeight = 7.8;
     } else if (s === 'university' || s === 'school') {
+      const isUnderConstruction = Boolean(loc.constructionCompletesAt && loc.constructionCompletesAt > Date.now());
       this.addPart(archGroup, this.unitBox, wallMat, 9.2, 3.4, 2.8, 0, 2.0, -2.6, shadows, true);
       this.addPart(archGroup, this.unitBox, wallMat, 2.6, 2.9, 5.2, -3.4, 1.75, 0.6, shadows, true);
       this.addPart(archGroup, this.unitBox, wallMat, 2.6, 2.9, 5.2, 3.4, 1.75, 0.6, shadows, true);
       this.addPart(archGroup, this.unitBox, roofMat, 2.0, 6.2, 2.0, 0, 3.4, -2.6, shadows, true);
       this.addPart(archGroup, this.unitCone, this.mats.slateRoof, 1.7, 2.0, 1.7, 0, 7.5, -2.6, shadows, true, Math.PI / 4);
       this.addPart(archGroup, this.unitBox, this.mats.foliage, 3.8, 0.2, 3.8, 0, 0.4, 1.0, false, true);
+      if (isUnderConstruction) {
+        const craneMat = this.getTintMat(0xf59e0b, 0.25, 0.4);
+        for (const [cx, cz] of [[-4.8, -4.1], [4.8, -4.1], [-4.8, 3.5], [4.8, 3.5]]) {
+          this.addPart(archGroup, this.unitCyl, craneMat, 0.25, 7.2, 0.25, cx, 3.8, cz, shadows, false);
+        }
+        this.addPart(archGroup, this.unitBox, craneMat, 9.8, 0.28, 0.28, 0, 7.4, -4.1, shadows, false);
+        this.addPart(archGroup, this.unitBox, craneMat, 9.8, 0.28, 0.28, 0, 7.4, 3.5, shadows, false);
+        beaconLightMesh = this.addPart(archGroup, this.unitSphere, craneMat, 0.45, 0.45, 0.45, 4.8, 7.9, 3.5, false, false);
+      }
       topHeight = 8.8;
     } else if (s === 'stadium') {
       this.addPart(archGroup, this.unitCyl, this.mats.concreteWall, 5.4, 2.4, 4.4, 0, 1.5, 0, shadows, true);

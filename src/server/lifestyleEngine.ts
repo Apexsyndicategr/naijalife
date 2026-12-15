@@ -212,23 +212,37 @@ export class LifestyleEngine {
     }
   }
 
-  // ---- LAPTOPS & CODING CAREER ----
+  // ---- LAPTOPS, FREELANCE & CODING CAREER ----
   public buyLaptop(params: {
     uid: string;
     laptopId: string;
     currency: 'NGN' | 'CAD';
     economy: EconomyEngine;
     requestId?: string;
-  }): { ok: boolean; error?: string; account?: any } {
+  }): { ok: boolean; error?: string; alreadyOwned?: boolean; duplicate?: boolean; account?: any; laptop?: LaptopCatalogItem } {
+    const cached = params.economy.getIdempotent(params.requestId);
+    if (cached && cached.ok) {
+      return { ok: true, duplicate: true, account: params.economy.store.accountsByUid[params.uid] || cached.account, laptop: cached.laptop };
+    }
+
     const item = LAPTOP_CATALOG.find((l) => l.id === params.laptopId);
     if (!item) return { ok: false, error: 'Laptop model not found.' };
     const acc = params.economy.store.accountsByUid[params.uid];
     if (!acc) return { ok: false, error: 'Account not initialized.' };
+
+    if (!Array.isArray(acc.ownedLaptops)) acc.ownedLaptops = [];
+    if (!Array.isArray(acc.inventory)) acc.inventory = [];
+
     if (acc.ownedLaptops.includes(item.id)) {
-      acc.activeLaptopId = item.id;
-      params.economy.save();
-      return { ok: true, account: acc };
+      return {
+        ok: false,
+        alreadyOwned: true,
+        error: `You already own ${item.name}! Launch Laptop OS or select it in Inventory.`,
+        account: acc,
+        laptop: item,
+      };
     }
+
     const price = params.currency === 'CAD' ? item.priceCAD : item.priceNGN;
     const debit = params.economy.debitMinor({
       uid: params.uid,
@@ -240,10 +254,32 @@ export class LifestyleEngine {
       requestId: params.requestId,
     });
     if (!debit.ok || !debit.account) return { ok: false, error: debit.error };
-    debit.account.ownedLaptops = [...debit.account.ownedLaptops, item.id];
+
+    debit.account.ownedLaptops = Array.from(new Set([...(debit.account.ownedLaptops || []), item.id]));
     debit.account.activeLaptopId = item.id;
+    const invLabel = `${item.name} (Laptop)`;
+    const curInv = Array.isArray(debit.account.inventory) ? debit.account.inventory : [];
+    if (!curInv.includes(invLabel)) {
+      debit.account.inventory = [invLabel, ...curInv];
+    }
+    params.economy.saveIdempotent(params.requestId, { ok: true, account: debit.account, laptop: item });
     params.economy.save();
-    return { ok: true, account: debit.account };
+    return { ok: true, account: debit.account, laptop: item };
+  }
+
+  public selectActiveLaptop(params: {
+    uid: string;
+    laptopId: string;
+    economy: EconomyEngine;
+  }): { ok: boolean; error?: string; account?: any } {
+    const acc = params.economy.store.accountsByUid[params.uid];
+    if (!acc) return { ok: false, error: 'Account not initialized.' };
+    if (!Array.isArray(acc.ownedLaptops) || !acc.ownedLaptops.includes(params.laptopId)) {
+      return { ok: false, error: 'You do not own this laptop model.' };
+    }
+    acc.activeLaptopId = params.laptopId;
+    params.economy.save();
+    return { ok: true, account: acc };
   }
 
   public recordCodingCompletion(params: {
@@ -297,6 +333,153 @@ export class LifestyleEngine {
       xp: acc.codingXp,
       cyberUnlocked: acc.codingLevel >= 7,
     };
+  }
+
+  public recordFreelanceCompletion(params: {
+    uid: string;
+    contractId: string;
+    contractTitle: string;
+    clientName: string;
+    currency: 'NGN' | 'CAD';
+    rewardMajor: number;
+    xpGain: number;
+    requestId?: string;
+    economy: EconomyEngine;
+  }): { ok: boolean; error?: string; account?: any; rewardMajor?: number } {
+    const cached = params.economy.getIdempotent(params.requestId);
+    if (cached && cached.ok) return { ...cached, account: params.economy.store.accountsByUid[params.uid] || cached.account };
+
+    const acc = params.economy.store.accountsByUid[params.uid];
+    if (!acc) return { ok: false, error: 'Account not initialized.' };
+    if (!Array.isArray(acc.ownedLaptops) || acc.ownedLaptops.length === 0) {
+      return { ok: false, error: 'Own a laptop first to run remote freelance contracts.' };
+    }
+    const cleanReward = Math.max(10, Math.min(25000000, Number(params.rewardMajor) || 0));
+    const credit = params.economy.creditMinor({
+      uid: params.uid,
+      currency: params.currency,
+      amountMinor: majorToMinor(cleanReward),
+      title: `Freelance Payout: ${params.contractTitle.slice(0, 64)}`,
+      category: 'career',
+      recipientOrSender: params.clientName.slice(0, 48) || 'Remote Tech Client',
+      requestId: params.requestId,
+      persist: false,
+    });
+    if (!credit.ok || !credit.account) return { ok: false, error: credit.error || 'Payout failed.' };
+
+    credit.account.codingXp = Number(credit.account.codingXp || 0) + Math.max(20, Math.min(300, Number(params.xpGain) || 60));
+    credit.account.codingLevel = Math.max(1, Math.floor(credit.account.codingXp / 150) + 1);
+    const result = { ok: true, account: credit.account, rewardMajor: cleanReward };
+    params.economy.saveIdempotent(params.requestId, result);
+    params.economy.save();
+    return result;
+  }
+
+  public runUndergroundCyberOp(params: {
+    uid: string;
+    opId: string;
+    opName: string;
+    puzzleCorrect: boolean;
+    riskPct: number;
+    rewardNGN: number;
+    rewardCAD: number;
+    penaltyNGN: number;
+    penaltyCAD: number;
+    currency: 'NGN' | 'CAD';
+    requestId?: string;
+    economy: EconomyEngine;
+  }): {
+    ok: boolean;
+    outcome?: 'SUCCESS' | 'DETECTED';
+    deltaMajor?: number;
+    xpDelta?: number;
+    healthDelta?: number;
+    happinessDelta?: number;
+    message?: string;
+    account?: any;
+    error?: string;
+  } {
+    const cached = params.economy.getIdempotent(params.requestId);
+    if (cached && cached.ok) return { ...cached, account: params.economy.store.accountsByUid[params.uid] || cached.account };
+
+    const acc = params.economy.store.accountsByUid[params.uid];
+    if (!acc) return { ok: false, error: 'Account not initialized.' };
+    if (!Array.isArray(acc.ownedLaptops) || acc.ownedLaptops.length === 0) {
+      return { ok: false, error: 'Laptop hardware required for Terminal Ops.' };
+    }
+
+    // Abstract risk & puzzle simulation (purely fictional signal/protocol gameplay)
+    const clampedRisk = Math.max(10, Math.min(85, Number(params.riskPct) || 35));
+    const effectiveSuccessProb = params.puzzleCorrect
+      ? Math.max(0.25, (100 - clampedRisk * 0.7) / 100)
+      : 0.15;
+    const isSuccess = Math.random() < effectiveSuccessProb;
+
+    if (isSuccess) {
+      const payout = params.currency === 'CAD' ? Math.max(50, params.rewardCAD) : Math.max(25000, params.rewardNGN);
+      const credit = params.economy.creditMinor({
+        uid: params.uid,
+        currency: params.currency,
+        amountMinor: majorToMinor(payout),
+        title: `Cyber Node Simulation Bounty: ${params.opName.slice(0, 48)}`,
+        category: 'career',
+        recipientOrSender: 'Zero-Day Sandbox Relay',
+        requestId: params.requestId,
+        persist: false,
+      });
+      if (!credit.ok || !credit.account) return { ok: false, error: credit.error };
+      credit.account.codingXp = Number(credit.account.codingXp || 0) + 95;
+      credit.account.codingLevel = Math.max(1, Math.floor(credit.account.codingXp / 150) + 1);
+      if (!credit.account.completedCyberMissions.includes(params.opId)) {
+        credit.account.completedCyberMissions.push(params.opId);
+      }
+      const res = {
+        ok: true,
+        outcome: 'SUCCESS' as const,
+        deltaMajor: payout,
+        xpDelta: 95,
+        healthDelta: -4,
+        happinessDelta: 14,
+        message: `Signal node cleared! Credited ${params.currency === 'CAD' ? `$${payout.toLocaleString()} CAD` : `₦${payout.toLocaleString()}`}.`,
+        account: credit.account,
+      };
+      params.economy.saveIdempotent(params.requestId, res);
+      params.economy.save();
+      return res;
+    } else {
+      const fine = params.currency === 'CAD' ? Math.max(20, params.penaltyCAD) : Math.max(10000, params.penaltyNGN);
+      // Cap deduction at current balance if lower so trace fine never throws error on empty wallet
+      const curMinor = BigInt(params.currency === 'CAD' ? acc.cadCents : acc.ngnKobo);
+      const reqMinor = majorToMinor(fine);
+      const actualFineMinor = curMinor >= reqMinor ? reqMinor : curMinor;
+      let nextAcc = acc;
+      if (actualFineMinor > 0n) {
+        const deb = params.economy.debitMinor({
+          uid: params.uid,
+          currency: params.currency,
+          amountMinor: actualFineMinor,
+          title: `Firewall Counter-Trace Penalty: ${params.opName.slice(0, 45)}`,
+          category: 'general',
+          recipientOrSender: 'Sandbox Trace Mitigation',
+          requestId: params.requestId,
+          persist: false,
+        });
+        if (deb.account) nextAcc = deb.account;
+      }
+      params.economy.save();
+      const res = {
+        ok: true,
+        outcome: 'DETECTED' as const,
+        deltaMajor: -Number(actualFineMinor / 100n),
+        xpDelta: 15,
+        healthDelta: -10,
+        happinessDelta: -12,
+        message: `Trace tripped (${clampedRisk}% risk)! Proxy hardware burned and ${params.currency === 'CAD' ? `$${Number(actualFineMinor / 100n).toLocaleString()} CAD` : `₦${Number(actualFineMinor / 100n).toLocaleString()}`} deducted.`,
+        account: nextAcc,
+      };
+      params.economy.saveIdempotent(params.requestId, res);
+      return res;
+    }
   }
 
   // ---- NAIJA RIDE ----

@@ -4,6 +4,7 @@
  */
 
 import { HouseLayoutData, PlacedFurnitureItem, POIType } from '../../types/game';
+import { LAPTOP_CATALOG } from '../../data/laptopCatalog';
 
 export type InteriorCategory =
   | 'house'
@@ -68,7 +69,8 @@ export interface InteractivePropSpec {
     | 'gym_workout'
     | 'fuel_counter'
     | 'warehouse_shift'
-    | 'showroom_car';
+    | 'showroom_car'
+    | 'open_laptop';
   propMeshType:
     | 'door'
     | 'bed'
@@ -92,7 +94,8 @@ export interface InteractivePropSpec {
     | 'dj_booth'
     | 'treadmill'
     | 'pallet_stack'
-    | 'car_plinth';
+    | 'car_plinth'
+    | 'laptop_desk';
   x: number;
   z: number;
   rotationY?: number;
@@ -399,7 +402,16 @@ export function buildInteriorBlueprint(params: {
       let collides = true;
       let accentHex = 0x10b981;
 
-      switch (fid) {
+      if (fid.startsWith('laptop_')) {
+        const lapId = fid.replace('laptop_', '');
+        const lap = LAPTOP_CATALOG.find((l) => l.id === lapId);
+        const parsedHex = lap?.color ? Number.parseInt(lap.color.replace('#', ''), 16) : 0x10b981;
+        actionType = 'open_laptop';
+        propMeshType = 'laptop_desk';
+        propW = 1.5;
+        propD = 0.85;
+        accentHex = Number.isFinite(parsedHex) ? parsedHex : 0x10b981;
+      } else switch (fid) {
         case 'liv_ps5_disc':
           actionType = 'watch_tv';
           propMeshType = 'tv';
@@ -569,7 +581,7 @@ export function buildInteriorBlueprint(params: {
       props.push({
         id: `custom_${pf.instanceId}`,
         furnitureId: fid,
-        label: `${pf.name} (Placed)`,
+        label: fid.startsWith('laptop_') ? `Open Laptop OS (${pf.name})` : `${pf.name} (Placed)`,
         actionType,
         propMeshType,
         x: pf.x,
@@ -578,7 +590,7 @@ export function buildInteriorBlueprint(params: {
         w: propW,
         d: propD,
         collides,
-        roomName: 'Custom Decor',
+        roomName: fid.startsWith('laptop_') ? 'Laptop Workstation' : 'Custom Decor',
         accentHex,
       });
     }
