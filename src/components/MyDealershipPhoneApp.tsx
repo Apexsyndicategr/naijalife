@@ -27,6 +27,12 @@ import {
   staticUpdateDealerListing,
   staticUpgradeDealership,
 } from '../utils/staticApiFallback';
+import {
+  fetchWorldDealershipsFromFirestore,
+  isRealCitizenEntity,
+  mergeRealWorldEntities,
+  syncWorldDealershipToFirestore,
+} from '../services/worldEntitiesService';
 
 interface MyDealershipPhoneAppProps {
   userProfile: UserProfile | null;
@@ -105,32 +111,34 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
   const fetchState = useCallback(async () => {
     try {
       const token = await getToken();
-      const res = await safeFetchApiJson('/api/dealerships/state', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const [res, fsDealers] = await Promise.all([
+        safeFetchApiJson('/api/dealerships/state', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }),
+        fetchWorldDealershipsFromFirestore(),
+      ]);
+      const fb = staticGetDealershipsState();
+      const apiDealers = res.apiAvailable && res.ok && res.data?.success ? res.data.dealerships : null;
+      const merged = mergeRealWorldEntities([apiDealers, fb.dealerships, fsDealers]);
+
       if (res.apiAvailable && res.ok && res.data?.success) {
         setTiers(res.data.tiers || SHARED_DEALERSHIP_TIERS);
         setWholesaleCatalog(res.data.wholesaleCatalog || SHARED_WHOLESALE_CATALOG);
-        setDealerships(res.data.dealerships || []);
-        const mine = (res.data.dealerships || []).filter((d: any) => d.ownerUid === userProfile?.uid);
-        if (mine.length > 0 && !selectedDealerId) {
-          setSelectedDealerId(mine[0].id);
-        }
-        return;
+      } else {
+        setTiers(fb.tiers);
+        setWholesaleCatalog(fb.wholesaleCatalog);
       }
-      const fb = staticGetDealershipsState();
-      setTiers(fb.tiers);
-      setWholesaleCatalog(fb.wholesaleCatalog);
-      setDealerships(fb.dealerships);
-      const mine = fb.dealerships.filter((d: any) => d.ownerUid === (userProfile?.uid || 'guest'));
+      setDealerships(merged);
+      const mine = merged.filter((d: any) => Boolean(userProfile?.uid) && d.ownerUid === userProfile?.uid);
       if (mine.length > 0 && !selectedDealerId) {
         setSelectedDealerId(mine[0].id);
       }
     } catch {
       const fb = staticGetDealershipsState();
+      const realOnly = mergeRealWorldEntities([fb.dealerships]);
       setTiers(fb.tiers);
       setWholesaleCatalog(fb.wholesaleCatalog);
-      setDealerships(fb.dealerships);
+      setDealerships(realOnly);
     } finally {
       setLoading(false);
     }
@@ -142,7 +150,9 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     return () => clearInterval(poll);
   }, [fetchState]);
 
-  const myDealerships = dealerships.filter((d) => d.ownerUid === (userProfile?.uid || 'guest'));
+  const myDealerships = dealerships.filter(
+    (d) => Boolean(userProfile?.uid) && d.ownerUid === userProfile?.uid && isRealCitizenEntity(d)
+  );
   const activeDealer = myDealerships.find((d) => d.id === selectedDealerId) || myDealerships[0] || null;
   const selectedTierSpec = tiers.find((t) => t.id === newTierId) || tiers[0];
 
@@ -199,6 +209,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
       syncWalletAndDocs(data.account, data.licenseDocument);
       setNewName('');
       setSelectedDealerId(data.dealership.id);
+      await syncWorldDealershipToFirestore(data.dealership).catch(() => {});
       await fetchState();
       onShowToast(`${data.dealership.name} opened on the 3D map!`);
       triggerSound?.('coin');
@@ -239,6 +250,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           catalogId: wholesaleCatalogId,
           color: wholesaleColor,
           currency: payCurrency,
+          externalDealership: activeDealer,
         });
         if (!data.success) {
           onShowToast(data.error || 'Wholesale purchase failed.');
@@ -247,6 +259,9 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
         }
       }
       syncWalletAndDocs(data.account);
+      if (data.dealership) {
+        await syncWorldDealershipToFirestore(data.dealership).catch(() => {});
+      }
       await fetchState();
       onShowToast(`Stocked ${data.listing.name} into ${activeDealer.name} showroom inventory!`);
       triggerSound?.('coin');
@@ -276,17 +291,23 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           ...(payCurrency === 'CAD' ? { sellingCAD: price } : { sellingNGN: price }),
         }),
       });
+      let updatedDealer = res.data?.dealership;
       if (res.apiAvailable) {
         if (!res.ok) {
           onShowToast(res.data?.error || 'Could not update vehicle price.');
           return;
         }
       } else {
-        staticUpdateDealerListing({
+        const upOut = staticUpdateDealerListing({
           dealershipId: activeDealer.id,
           vehicleId,
           ...(payCurrency === 'CAD' ? { sellingCAD: price } : { sellingNGN: price }),
+          externalDealership: activeDealer,
         });
+        updatedDealer = upOut.dealership;
+      }
+      if (updatedDealer) {
+        await syncWorldDealershipToFirestore(updatedDealer).catch(() => {});
       }
       await fetchState();
       onShowToast('Showroom sticker price updated.');
@@ -324,6 +345,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
         data = staticUpgradeDealership(userProfile, {
           dealershipId: activeDealer.id,
           currency: payCurrency,
+          externalDealership: activeDealer,
         });
         if (!data.success) {
           onShowToast(data.error || 'Upgrade failed.');
@@ -332,6 +354,9 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
         }
       }
       syncWalletAndDocs(data.account);
+      if (data.dealership) {
+        await syncWorldDealershipToFirestore(data.dealership).catch(() => {});
+      }
       await fetchState();
       onShowToast(`Showroom expanded to Tier ${data.dealership.showroomLevel}!`);
       triggerSound?.('coin');
@@ -346,6 +371,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     if (busyKey) return;
     setBusyKey(`buy_${vehicleId}`);
     try {
+      const targetDealer = dealerships.find((d) => d.id === dealershipId);
       const token = await getToken();
       const res = await safeFetchApiJson('/api/dealerships/buy-vehicle', {
         method: 'POST',
@@ -371,6 +397,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           dealershipId,
           vehicleId,
           currency: payCurrency,
+          externalDealership: targetDealer,
         });
         if (!data.success) {
           onShowToast(data.error || 'Vehicle purchase failed.');
@@ -382,6 +409,9 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
         onVehiclePurchased(data.buyerVehicleAsset, data.account);
       } else {
         syncWalletAndDocs(data.account);
+      }
+      if (data.dealership) {
+        await syncWorldDealershipToFirestore(data.dealership).catch(() => {});
       }
       await fetchState();
       onShowToast(`Keys handed over! ${data.buyerVehicleAsset?.name || 'Vehicle'} added to your personal Garage!`);
@@ -498,9 +528,10 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           {publicVehicles.length === 0 ? (
             <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-6 text-center space-y-2">
               <Car className="w-8 h-8 text-sky-400 mx-auto" />
-              <p className="text-xs font-bold text-white">No Dealer Showroom Vehicles Listed Yet</p>
+              <p className="text-xs font-bold text-white">No Citizen Showroom Vehicles Listed Yet</p>
               <p className="text-[11px] text-zinc-400">
-                Open a dealership in <strong className="text-sky-300">My Dealership</strong> and buy wholesale vehicles to stock the city auto market!
+                Only real citizen-established dealerships appear across all servers. Open a dealership in{' '}
+                <strong className="text-sky-300">My Dealership</strong> and import wholesale stock to launch the global auto market!
               </p>
             </div>
           ) : (

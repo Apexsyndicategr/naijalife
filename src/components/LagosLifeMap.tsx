@@ -124,6 +124,32 @@ import {
   staticGetSchoolsState,
 } from '../utils/staticApiFallback';
 import { getEncounterPinAccent } from './map3d/streetEncounter3D';
+import {
+  fetchWorldDealershipsFromFirestore,
+  fetchWorldSchoolsFromFirestore,
+  mergeRealWorldEntities,
+} from '../services/worldEntitiesService';
+
+function hasCanadaTravelClearance(profile?: UserProfile | null): boolean {
+  if (!profile) return false;
+  const docs = Array.isArray(profile.ownedDocuments) ? profile.ownedDocuments : [];
+  const canadaDocs = docs.filter(
+    (d) =>
+      d.country === 'Canada' ||
+      ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)
+  );
+  const hasValidCanadaDoc = canadaDocs.some(
+    (d) => !d.isExpired && !(d.expiresAtTimestamp ? Date.now() > d.expiresAtTimestamp : false)
+  );
+  if (hasValidCanadaDoc) return true;
+  if (
+    canadaDocs.length === 0 &&
+    (profile.immigrationStatus === 'CANADA_VISA_APPROVED' || profile.immigrationStatus === 'CANADA_RESIDENT')
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface LagosLifeMapProps {
   userProfile: UserProfile;
@@ -431,19 +457,21 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     let active = true;
     const loadWorldBusinesses = async () => {
       try {
-        const [schRes, dlrRes] = await Promise.all([
+        const [schRes, dlrRes, fsSchools, fsDealers] = await Promise.all([
           safeFetchApiJson<any>('/api/schools/state'),
           safeFetchApiJson<any>('/api/dealerships/state'),
+          fetchWorldSchoolsFromFirestore(),
+          fetchWorldDealershipsFromFirestore(),
         ]);
         if (!active) return;
-        const schData = schRes.apiAvailable && schRes.ok ? schRes.data : staticGetSchoolsState();
-        const dlrData = dlrRes.apiAvailable && dlrRes.ok ? dlrRes.data : staticGetDealershipsState();
-        if (schData?.schools) setPlayerSchools(schData.schools);
-        if (dlrData?.dealerships) setPlayerDealerships(dlrData.dealerships);
+        const apiSchools = schRes.apiAvailable && schRes.ok ? schRes.data?.schools : null;
+        const apiDealers = dlrRes.apiAvailable && dlrRes.ok ? dlrRes.data?.dealerships : null;
+        setPlayerSchools(mergeRealWorldEntities([apiSchools, staticGetSchoolsState().schools, fsSchools]));
+        setPlayerDealerships(mergeRealWorldEntities([apiDealers, staticGetDealershipsState().dealerships, fsDealers]));
       } catch {
         if (!active) return;
-        setPlayerSchools(staticGetSchoolsState().schools || []);
-        setPlayerDealerships(staticGetDealershipsState().dealerships || []);
+        setPlayerSchools(mergeRealWorldEntities([staticGetSchoolsState().schools]));
+        setPlayerDealerships(mergeRealWorldEntities([staticGetDealershipsState().dealerships]));
       }
     };
     loadWorldBusinesses();
@@ -635,10 +663,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
         return;
       }
       if (destState.id === 'canada') {
-        const hasCanadaDoc = (userProfile?.ownedDocuments || []).some(
-          (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)
-        );
-        if (!hasCanadaDoc) {
+        if (!hasCanadaTravelClearance(userProfile)) {
           onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa / Permit required even for private fleet entry!');
           triggerSound?.('alert');
           return;
@@ -659,11 +684,8 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     let airlineName = '';
     let aircraftModel = '';
     if (destState.id === 'canada') {
-      const hasCanadaDoc = (userProfile?.ownedDocuments || []).some(
-        (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)
-      );
-      if (!hasCanadaDoc) {
-        onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, PR Card or Passport required! Open phone to apply in Immigration App.');
+      if (!hasCanadaTravelClearance(userProfile)) {
+        onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, Work Permit, or PR Card required! Open phone to apply in Immigration App.');
         triggerSound?.('alert');
         return;
       }
@@ -2265,11 +2287,8 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const hasCanadaDoc = (userProfile?.ownedDocuments || []).some(
-                                (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'pr_card', 'citizenship'].includes(d.type)
-                              );
-                              if (!hasCanadaDoc) {
-                                onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, PR Card or Passport required! Open phone to apply in Immigration App.');
+                              if (!hasCanadaTravelClearance(userProfile)) {
+                                onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, Work Permit, or PR Card required! Open phone to apply in Immigration App.');
                                 triggerSound?.('alert');
                                 return;
                               }
@@ -2565,15 +2584,13 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                 {/* Canada Document Status Notice */}
                 {travelBookingModalState.id === 'canada' && (
                   <div className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-[10px]">
-                    {(userProfile?.ownedDocuments || []).some(
-                      (d) => d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'pr_card', 'citizenship'].includes(d.type)
-                    ) ? (
+                    {hasCanadaTravelClearance(userProfile) ? (
                       <span className="text-emerald-400 font-bold flex items-center gap-1">
                         <Check className="w-3.5 h-3.5" /> CBSA Clearance: Valid Canadian travel documents verified!
                       </span>
                     ) : (
                       <span className="text-amber-400 font-bold flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5" /> CBSA Requirement: Valid Canadian Visa, Study Permit, PR Card or Passport required. Apply in Immigration App on your phone.
+                        <AlertTriangle className="w-3.5 h-3.5" /> CBSA Requirement: Valid Canadian Visa, Study Permit, Work Permit, or PR Card required. Apply in Immigration App on your phone.
                       </span>
                     )}
                   </div>

@@ -244,6 +244,83 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidWorldSchool(data, schoolId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerUsername', 'name', 'motto', 'brandColor', 'schoolTypeId', 'schoolTypeName',
+          'poiType', 'floorsCount', 'stateId', 'x', 'y', 'currency', 'status', 'startedAt', 'completesAt',
+          'facilityLevel', 'maxStudents', 'admissionRules', 'courses', 'enrollments', 'ledger',
+          'totalRevenueNGN', 'totalRevenueCAD', 'totalExpensesNGN', 'totalExpensesCAD', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerUsername', 'name', 'motto', 'brandColor', 'schoolTypeId', 'schoolTypeName',
+          'poiType', 'floorsCount', 'stateId', 'x', 'y', 'currency', 'status', 'startedAt', 'completesAt',
+          'facilityLevel', 'maxStudents', 'admissionRules', 'courses', 'enrollments', 'ledger',
+          'totalRevenueNGN', 'totalRevenueCAD', 'totalExpensesNGN', 'totalExpensesCAD', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == schoolId
+        && isValidId(data.ownerUid)
+        && data.ownerUsername is string && data.ownerUsername.size() >= 1 && data.ownerUsername.size() <= 32
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.motto is string && data.motto.size() <= 160
+        && data.brandColor is string && data.brandColor.size() <= 32
+        && data.schoolTypeId is string && data.schoolTypeId.size() <= 48
+        && data.schoolTypeName is string && data.schoolTypeName.size() <= 64
+        && data.poiType is string && data.poiType.size() <= 32
+        && data.floorsCount is number && data.floorsCount >= 1 && data.floorsCount <= 20
+        && data.stateId is string && data.stateId.size() >= 2 && data.stateId.size() <= 32
+        && data.x is number && data.y is number
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && (data.status == 'UNDER_CONSTRUCTION' || data.status == 'COMPLETED')
+        && data.startedAt is number && data.completesAt is number
+        && data.facilityLevel is number && data.facilityLevel >= 1
+        && data.maxStudents is number && data.maxStudents >= 1
+        && data.admissionRules is map
+        && data.courses is list && data.courses.size() <= 40 && (data.courses.size() == 0 || data.courses[0] is map)
+        && data.enrollments is list && data.enrollments.size() <= 300 && (data.enrollments.size() == 0 || data.enrollments[0] is map)
+        && data.ledger is list && data.ledger.size() <= 300 && (data.ledger.size() == 0 || data.ledger[0] is map)
+        && data.totalRevenueNGN is number && data.totalRevenueNGN >= 0
+        && data.totalRevenueCAD is number && data.totalRevenueCAD >= 0
+        && data.totalExpensesNGN is number && data.totalExpensesNGN >= 0
+        && data.totalExpensesCAD is number && data.totalExpensesCAD >= 0
+        && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorldDealership(data, dealershipId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerUsername', 'name', 'tagline', 'brandColor', 'tierId', 'tierName',
+          'floorsCount', 'stateId', 'x', 'y', 'currency', 'showroomLevel', 'maxSlots',
+          'totalRevenueNGN', 'totalRevenueCAD', 'totalSoldCount', 'inventory', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerUsername', 'name', 'tagline', 'brandColor', 'tierId', 'tierName',
+          'floorsCount', 'stateId', 'x', 'y', 'currency', 'showroomLevel', 'maxSlots',
+          'totalRevenueNGN', 'totalRevenueCAD', 'totalSoldCount', 'inventory', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == dealershipId
+        && isValidId(data.ownerUid)
+        && data.ownerUsername is string && data.ownerUsername.size() >= 1 && data.ownerUsername.size() <= 32
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.tagline is string && data.tagline.size() <= 160
+        && data.brandColor is string && data.brandColor.size() <= 32
+        && data.tierId is string && data.tierId.size() <= 48
+        && data.tierName is string && data.tierName.size() <= 64
+        && data.floorsCount is number && data.floorsCount >= 1 && data.floorsCount <= 20
+        && data.stateId is string && data.stateId.size() >= 2 && data.stateId.size() <= 32
+        && data.x is number && data.y is number
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && data.showroomLevel is number && data.showroomLevel >= 1
+        && data.maxSlots is number && data.maxSlots >= 1
+        && data.totalRevenueNGN is number && data.totalRevenueNGN >= 0
+        && data.totalRevenueCAD is number && data.totalRevenueCAD >= 0
+        && data.totalSoldCount is number && data.totalSoldCount >= 0
+        && data.inventory is list && data.inventory.size() <= 120 && (data.inventory.size() == 0 || data.inventory[0] is map)
+        && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Connection Validation Document (Boot-time health check)
     match /test/connection {
       allow get: if true;
@@ -518,6 +595,92 @@ service cloud.firestore {
         && isValidBroadcastChunk(incoming())
         && incoming().createdAt == request.time;
       allow delete: if isOwner() && isValidId(chunkId);
+    }
+
+    // 14. /world_schools/{schoolId} — Global Citizen-Established Schools Registry
+    match /world_schools/{schoolId} {
+      allow get: if isSignedIn() && isValidId(schoolId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isEmailVerified()
+        && isValidId(schoolId)
+        && isValidWorldSchool(incoming(), schoolId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isEmailVerified()
+        && isValidId(schoolId)
+        && isValidWorldSchool(incoming(), schoolId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().visibility == existing().visibility
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'motto', 'brandColor', 'status', 'completesAt', 'facilityLevel', 'maxStudents',
+              'admissionRules', 'courses', 'ledger', 'totalExpensesNGN', 'totalExpensesCAD', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'enrollments', 'ledger', 'totalRevenueNGN', 'totalRevenueCAD', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(schoolId) && (isOwner() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 15. /world_dealerships/{dealershipId} — Global Citizen-Established Dealerships Registry
+    match /world_dealerships/{dealershipId} {
+      allow get: if isSignedIn() && isValidId(dealershipId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isEmailVerified()
+        && isValidId(dealershipId)
+        && isValidWorldDealership(incoming(), dealershipId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isEmailVerified()
+        && isValidId(dealershipId)
+        && isValidWorldDealership(incoming(), dealershipId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().visibility == existing().visibility
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'tagline', 'brandColor', 'tierId', 'tierName', 'floorsCount',
+              'showroomLevel', 'maxSlots', 'inventory', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'inventory', 'totalRevenueNGN', 'totalRevenueCAD', 'totalSoldCount', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(dealershipId) && (isOwner() || existing().ownerUid == request.auth.uid);
     }
   }
 }

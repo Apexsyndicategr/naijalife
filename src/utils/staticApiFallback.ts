@@ -588,132 +588,33 @@ export function staticChangeBankPin(
 
 const STATIC_SCHOOLS_KEY = 'nl_static_v1_schools';
 
+function isRealCitizenWorldRecord(item: any): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const id = String(item.id || '');
+  const ownerUid = String(item.ownerUid || '');
+  const ownerUsername = String(item.ownerUsername || '').toLowerCase();
+  if (!id || !ownerUid) return false;
+  if (id.startsWith('sch_seed_') || id.startsWith('dlr_seed_')) return false;
+  if (ownerUid.startsWith('npc_') || ownerUid === 'guest') return false;
+  if (['lagos_dean', 'ontario_provost', 'vi_autos', 'maple_motors'].includes(ownerUsername)) return false;
+  return true;
+}
+
 function getSeededSchoolsStore(): { schools: any[] } {
   const existing = lsRead<{ schools: any[] } | null>(STATIC_SCHOOLS_KEY, null);
-  if (existing && Array.isArray(existing.schools) && existing.schools.length > 0) {
-    const now = Date.now();
-    let changed = false;
-    for (const s of existing.schools) {
-      if (s.status === 'UNDER_CONSTRUCTION' && s.completesAt <= now) {
-        s.status = 'COMPLETED';
-        changed = true;
-      }
-    }
-    if (changed) lsWrite(STATIC_SCHOOLS_KEY, existing);
-    return existing;
-  }
-
+  const rawList = Array.isArray(existing?.schools) ? existing!.schools : [];
+  const realOnly = rawList.filter(isRealCitizenWorldRecord);
   const now = Date.now();
-  const seeded = {
-    schools: [
-      {
-        id: 'sch_seed_lagos_poly',
-        ownerUid: 'npc_lagos_dean',
-        ownerUsername: 'lagos_dean',
-        name: 'Lagos Innovation Institute',
-        motto: 'Code, Commerce & Excellence',
-        brandColor: '#059669',
-        schoolTypeId: 'polytechnic',
-        schoolTypeName: 'Technical Polytechnic',
-        poiType: 'school',
-        floorsCount: 3,
-        stateId: 'lagos',
-        x: 34,
-        y: 62,
-        currency: 'NGN',
-        status: 'COMPLETED',
-        startedAt: now - 3600_000,
-        completesAt: now - 1000,
-        facilityLevel: 2,
-        maxStudents: 180,
-        admissionRules: {
-          openEnrollment: true,
-          minCodingLevel: 1,
-          admissionNote: 'Open admissions for aspiring software engineers and founders.',
-        },
-        courses: [
-          {
-            courseId: 'comp_sci',
-            code: 'CSC 201',
-            title: 'Computer Science',
-            faculty: 'Computing & Systems',
-            tuitionNGN: 320_000,
-            tuitionCAD: 340,
-            addedAt: new Date().toISOString(),
-          },
-          {
-            courseId: 'bus_admin',
-            code: 'BUS 104',
-            title: 'Business Administration',
-            faculty: 'Management & Strategy',
-            tuitionNGN: 240_000,
-            tuitionCAD: 255,
-            addedAt: new Date().toISOString(),
-          },
-        ],
-        enrollments: [],
-        ledger: [],
-        totalRevenueNGN: 1_920_000,
-        totalRevenueCAD: 0,
-        totalExpensesNGN: 20_500_000,
-        totalExpensesCAD: 0,
-      },
-      {
-        id: 'sch_seed_toronto_acad',
-        ownerUid: 'npc_ontario_provost',
-        ownerUsername: 'ontario_provost',
-        name: 'Maple Crown University College',
-        motto: 'North Atlantic Discovery',
-        brandColor: '#dc2626',
-        schoolTypeId: 'private_university',
-        schoolTypeName: 'Private University',
-        poiType: 'university',
-        floorsCount: 4,
-        stateId: 'canada',
-        x: 58,
-        y: 35,
-        currency: 'CAD',
-        status: 'COMPLETED',
-        startedAt: now - 3600_000,
-        completesAt: now - 1000,
-        facilityLevel: 3,
-        maxStudents: 420,
-        admissionRules: {
-          openEnrollment: true,
-          minCodingLevel: 1,
-          admissionNote: 'Welcoming domestic and Nigerian international students.',
-        },
-        courses: [
-          {
-            courseId: 'accounting',
-            code: 'ACC 302',
-            title: 'Accounting & Finance',
-            faculty: 'Management & Finance',
-            tuitionNGN: 280_000,
-            tuitionCAD: 295,
-            addedAt: new Date().toISOString(),
-          },
-          {
-            courseId: 'info_tech',
-            code: 'ITC 205',
-            title: 'Information Technology',
-            faculty: 'Computing & Networks',
-            tuitionNGN: 260_000,
-            tuitionCAD: 275,
-            addedAt: new Date().toISOString(),
-          },
-        ],
-        enrollments: [],
-        ledger: [],
-        totalRevenueNGN: 0,
-        totalRevenueCAD: 4_850,
-        totalExpensesNGN: 0,
-        totalExpensesCAD: 52_800,
-      },
-    ],
-  };
-  lsWrite(STATIC_SCHOOLS_KEY, seeded);
-  return seeded;
+  let changed = realOnly.length !== rawList.length;
+  for (const s of realOnly) {
+    if (s.status === 'UNDER_CONSTRUCTION' && s.completesAt <= now) {
+      s.status = 'COMPLETED';
+      changed = true;
+    }
+  }
+  const clean = { schools: realOnly };
+  if (changed) lsWrite(STATIC_SCHOOLS_KEY, clean);
+  return clean;
 }
 
 export function staticGetSchoolsState(profile?: UserProfile | null) {
@@ -734,6 +635,19 @@ export function staticGetSchoolsState(profile?: UserProfile | null) {
   };
 }
 
+function upsertLocalSchool(store: { schools: any[] }, externalSchool?: any): any | undefined {
+  if (externalSchool && isRealCitizenWorldRecord(externalSchool)) {
+    const idx = store.schools.findIndex((s) => s.id === externalSchool.id);
+    if (idx >= 0) {
+      store.schools[idx] = { ...store.schools[idx], ...externalSchool };
+    } else {
+      store.schools.unshift({ ...externalSchool });
+    }
+    return store.schools.find((s) => s.id === externalSchool.id);
+  }
+  return undefined;
+}
+
 export function staticEstablishSchool(
   profile: UserProfile | null | undefined,
   params: {
@@ -747,6 +661,9 @@ export function staticEstablishSchool(
     currency: 'NGN' | 'CAD';
   }
 ) {
+  if (!profile?.uid) {
+    return { success: false, error: 'Sign in with a verified citizen account to establish a global school.' };
+  }
   const spec = SHARED_SCHOOL_TYPES.find((t) => t.id === params.schoolTypeId) || SHARED_SCHOOL_TYPES[0];
   const cost =
     params.currency === 'CAD'
@@ -833,9 +750,10 @@ export function staticEstablishSchool(
 
 export function staticAddSchoolCourse(
   profile: UserProfile | null | undefined,
-  params: { schoolId: string; courseId: string; currency: 'NGN' | 'CAD'; tuitionNGN?: number; tuitionCAD?: number }
+  params: { schoolId: string; courseId: string; currency: 'NGN' | 'CAD'; tuitionNGN?: number; tuitionCAD?: number; externalSchool?: any }
 ) {
   const store = getSeededSchoolsStore();
+  if (params.externalSchool) upsertLocalSchool(store, params.externalSchool);
   const school = store.schools.find((s) => s.id === params.schoolId);
   if (!school) return { success: false, error: 'School not found.' };
   if (school.courses.some((c: any) => c.courseId === params.courseId)) {
@@ -873,8 +791,10 @@ export function staticUpdateSchoolTuition(params: {
   courseId: string;
   tuitionNGN?: number;
   tuitionCAD?: number;
+  externalSchool?: any;
 }) {
   const store = getSeededSchoolsStore();
+  if (params.externalSchool) upsertLocalSchool(store, params.externalSchool);
   const school = store.schools.find((s) => s.id === params.schoolId);
   if (!school) return { success: false, error: 'School not found.' };
   const crs = school.courses.find((c: any) => c.courseId === params.courseId);
@@ -887,9 +807,10 @@ export function staticUpdateSchoolTuition(params: {
 
 export function staticUpgradeSchool(
   profile: UserProfile | null | undefined,
-  params: { schoolId: string; currency: 'NGN' | 'CAD' }
+  params: { schoolId: string; currency: 'NGN' | 'CAD'; externalSchool?: any }
 ) {
   const store = getSeededSchoolsStore();
+  if (params.externalSchool) upsertLocalSchool(store, params.externalSchool);
   const school = store.schools.find((s) => s.id === params.schoolId);
   if (!school) return { success: false, error: 'School not found.' };
   if (school.facilityLevel >= 5) return { success: false, error: 'Already at max Tier 5.' };
@@ -915,8 +836,10 @@ export function staticUpdateSchoolAdmission(params: {
   openEnrollment: boolean;
   minCodingLevel: number;
   admissionNote: string;
+  externalSchool?: any;
 }) {
   const store = getSeededSchoolsStore();
+  if (params.externalSchool) upsertLocalSchool(store, params.externalSchool);
   const school = store.schools.find((s) => s.id === params.schoolId);
   if (!school) return { success: false, error: 'School not found.' };
   school.admissionRules = {
@@ -930,9 +853,10 @@ export function staticUpdateSchoolAdmission(params: {
 
 export function staticEnrollSchoolCourse(
   profile: UserProfile | null | undefined,
-  params: { schoolId: string; courseId: string; currency: 'NGN' | 'CAD'; codingLevel: number }
+  params: { schoolId: string; courseId: string; currency: 'NGN' | 'CAD'; codingLevel: number; externalSchool?: any }
 ) {
   const store = getSeededSchoolsStore();
+  if (params.externalSchool) upsertLocalSchool(store, params.externalSchool);
   const school = store.schools.find((s) => s.id === params.schoolId);
   if (!school) return { success: false, error: 'School not found.' };
   if (!school.admissionRules?.openEnrollment) {
@@ -975,14 +899,15 @@ export function staticEnrollSchoolCourse(
   else school.totalRevenueNGN += fee;
 
   lsWrite(STATIC_SCHOOLS_KEY, store);
-  return { success: true, enrollment, account: debit.account };
+  return { success: true, enrollment, school, account: debit.account };
 }
 
 export function staticCompleteSchoolLesson(
   profile: UserProfile | null | undefined,
-  params: { schoolId: string; courseId: string; lessonIndex: number }
+  params: { schoolId: string; courseId: string; lessonIndex: number; externalSchool?: any }
 ) {
   const store = getSeededSchoolsStore();
+  if (params.externalSchool) upsertLocalSchool(store, params.externalSchool);
   const school = store.schools.find((s) => s.id === params.schoolId);
   const uid = profile?.uid || 'guest';
   const enr = school?.enrollments.find((e: any) => e.schoolId === params.schoolId && e.courseId === params.courseId && e.studentUid === uid);
@@ -991,17 +916,18 @@ export function staticCompleteSchoolLesson(
     enr.lessonsCompleted.push(params.lessonIndex);
   }
   lsWrite(STATIC_SCHOOLS_KEY, store);
-  return { success: true, enrollment: enr };
+  return { success: true, enrollment: enr, school };
 }
 
 export function staticSubmitSchoolExam(
   profile: UserProfile | null | undefined,
-  params: { schoolId: string; courseId: string; assignmentSummary: string; answers: number[] }
+  params: { schoolId: string; courseId: string; assignmentSummary: string; answers: number[]; externalSchool?: any }
 ) {
   if (!params.assignmentSummary || params.assignmentSummary.trim().length < 10) {
     return { success: false, error: 'Write at least 10 characters in your assignment summary.' };
   }
   const store = getSeededSchoolsStore();
+  if (params.externalSchool) upsertLocalSchool(store, params.externalSchool);
   const school = store.schools.find((s) => s.id === params.schoolId);
   const uid = profile?.uid || 'guest';
   const enr = school?.enrollments.find((e: any) => e.schoolId === params.schoolId && e.courseId === params.courseId && e.studentUid === uid);
@@ -1040,7 +966,7 @@ export function staticSubmitSchoolExam(
   }
 
   lsWrite(STATIC_SCHOOLS_KEY, store);
-  return { success: true, passed, score, grade, certificateDocument };
+  return { success: true, passed, score, grade, certificateDocument, school };
 }
 
 // ============================================================================
@@ -1049,10 +975,31 @@ export function staticSubmitSchoolExam(
 
 const STATIC_DEALERSHIPS_KEY = 'nl_static_v1_dealerships';
 
-function buildSeedVehicle(catalogId: string, color: string): any {
+function getSeededDealershipsStore(): { dealerships: any[] } {
+  const existing = lsRead<{ dealerships: any[] } | null>(STATIC_DEALERSHIPS_KEY, null);
+  const rawList = Array.isArray(existing?.dealerships) ? existing!.dealerships : [];
+  const realOnly = rawList.filter(isRealCitizenWorldRecord);
+  const clean = { dealerships: realOnly };
+  if (realOnly.length !== rawList.length) {
+    lsWrite(STATIC_DEALERSHIPS_KEY, clean);
+  }
+  return clean;
+}
+
+export function staticGetDealershipsState() {
+  const store = getSeededDealershipsStore();
+  return {
+    success: true,
+    tiers: SHARED_DEALERSHIP_TIERS,
+    wholesaleCatalog: SHARED_WHOLESALE_CATALOG,
+    dealerships: store.dealerships,
+  };
+}
+
+function buildWholesaleVehicleListing(catalogId: string, color: string): any {
   const spec = SHARED_WHOLESALE_CATALOG.find((w) => w.catalogId === catalogId) || SHARED_WHOLESALE_CATALOG[0];
   return {
-    vehicleId: `veh_${spec.catalogId}_${Math.random().toString(36).slice(2, 7)}`,
+    vehicleId: `veh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     catalogId: spec.catalogId,
     name: spec.name,
     brand: spec.brand,
@@ -1074,76 +1021,17 @@ function buildSeedVehicle(catalogId: string, color: string): any {
   };
 }
 
-function getSeededDealershipsStore(): { dealerships: any[] } {
-  const existing = lsRead<{ dealerships: any[] } | null>(STATIC_DEALERSHIPS_KEY, null);
-  if (existing && Array.isArray(existing.dealerships) && existing.dealerships.length > 0) {
-    return existing;
+function upsertLocalDealership(store: { dealerships: any[] }, externalDealership?: any): any | undefined {
+  if (externalDealership && isRealCitizenWorldRecord(externalDealership)) {
+    const idx = store.dealerships.findIndex((d) => d.id === externalDealership.id);
+    if (idx >= 0) {
+      store.dealerships[idx] = { ...store.dealerships[idx], ...externalDealership };
+    } else {
+      store.dealerships.unshift({ ...externalDealership });
+    }
+    return store.dealerships.find((d) => d.id === externalDealership.id);
   }
-  const seeded = {
-    dealerships: [
-      {
-        id: 'dlr_seed_lagos_vi',
-        ownerUid: 'npc_vi_autos',
-        ownerUsername: 'vi_autos',
-        name: 'Victoria Island Exotic & Clean Motors',
-        tagline: 'Verified Lagos Port Clearance & Zero-Wahala Cars',
-        brandColor: '#0284c7',
-        tierId: 'flagship_gallery',
-        tierName: 'Flagship Auto Gallery',
-        floorsCount: 2,
-        stateId: 'lagos',
-        x: 68,
-        y: 48,
-        currency: 'NGN',
-        showroomLevel: 2,
-        maxSlots: 20,
-        totalRevenueNGN: 29_500_000,
-        totalRevenueCAD: 0,
-        totalSoldCount: 1,
-        inventory: [
-          buildSeedVehicle('corolla_tokunbo', 'Pearl White'),
-          buildSeedVehicle('lexus_rx350', 'Obsidian Black'),
-          buildSeedVehicle('suzuki_gsxr', 'Racing Blue'),
-        ],
-      },
-      {
-        id: 'dlr_seed_toronto_york',
-        ownerUid: 'npc_maple_motors',
-        ownerUsername: 'maple_motors',
-        name: 'Toronto Bayview Auto Gallery',
-        tagline: 'Certified Clean CarFax Sedans & Luxury SUVs',
-        brandColor: '#dc2626',
-        tierId: 'flagship_gallery',
-        tierName: 'Flagship Auto Gallery',
-        floorsCount: 2,
-        stateId: 'canada',
-        x: 44,
-        y: 54,
-        currency: 'CAD',
-        showroomLevel: 2,
-        maxSlots: 20,
-        totalRevenueNGN: 0,
-        totalRevenueCAD: 55_500,
-        totalSoldCount: 1,
-        inventory: [
-          buildSeedVehicle('camry_xse_new', 'Metallic Silver'),
-          buildSeedVehicle('range_velar', 'Carpathian Grey'),
-        ],
-      },
-    ],
-  };
-  lsWrite(STATIC_DEALERSHIPS_KEY, seeded);
-  return seeded;
-}
-
-export function staticGetDealershipsState() {
-  const store = getSeededDealershipsStore();
-  return {
-    success: true,
-    tiers: SHARED_DEALERSHIP_TIERS,
-    wholesaleCatalog: SHARED_WHOLESALE_CATALOG,
-    dealerships: store.dealerships,
-  };
+  return undefined;
 }
 
 export function staticEstablishDealership(
@@ -1159,6 +1047,9 @@ export function staticEstablishDealership(
     currency: 'NGN' | 'CAD';
   }
 ) {
+  if (!profile?.uid) {
+    return { success: false, error: 'Sign in with a verified citizen account to open a global dealership.' };
+  }
   const tier = SHARED_DEALERSHIP_TIERS.find((t) => t.id === params.tierId) || SHARED_DEALERSHIP_TIERS[0];
   const cost =
     params.currency === 'CAD'
@@ -1176,7 +1067,7 @@ export function staticEstablishDealership(
   const store = getSeededDealershipsStore();
   const dealership = {
     id: `dlr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    ownerUid: profile?.uid || 'guest',
+    ownerUid: profile.uid,
     ownerUsername: profile?.username || 'dealer',
     name: params.name.trim(),
     tagline: params.tagline.trim() || 'Certified Clean Title Motors',
@@ -1216,9 +1107,10 @@ export function staticEstablishDealership(
 
 export function staticBuyWholesaleVehicle(
   profile: UserProfile | null | undefined,
-  params: { dealershipId: string; catalogId: string; color: string; currency: 'NGN' | 'CAD' }
+  params: { dealershipId: string; catalogId: string; color: string; currency: 'NGN' | 'CAD'; externalDealership?: any }
 ) {
   const store = getSeededDealershipsStore();
+  if (params.externalDealership) upsertLocalDealership(store, params.externalDealership);
   const dlr = store.dealerships.find((d) => d.id === params.dealershipId);
   if (!dlr) return { success: false, error: 'Dealership not found.' };
   const availCount = dlr.inventory.filter((v: any) => v.status === 'AVAILABLE').length;
@@ -1237,13 +1129,10 @@ export function staticBuyWholesaleVehicle(
   });
   if (!debit.ok) return { success: false, error: debit.error };
 
-  const listing = {
-    ...buildSeedVehicle(spec.catalogId, params.color || 'Metallic Silver'),
-    vehicleId: `veh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-  };
+  const listing = buildWholesaleVehicleListing(spec.catalogId, params.color || 'Metallic Silver');
   dlr.inventory.unshift(listing);
   lsWrite(STATIC_DEALERSHIPS_KEY, store);
-  return { success: true, listing, account: debit.account };
+  return { success: true, listing, dealership: dlr, account: debit.account };
 }
 
 export function staticUpdateDealerListing(params: {
@@ -1251,8 +1140,10 @@ export function staticUpdateDealerListing(params: {
   vehicleId: string;
   sellingNGN?: number;
   sellingCAD?: number;
+  externalDealership?: any;
 }) {
   const store = getSeededDealershipsStore();
+  if (params.externalDealership) upsertLocalDealership(store, params.externalDealership);
   const dlr = store.dealerships.find((d) => d.id === params.dealershipId);
   const veh = dlr?.inventory.find((v: any) => v.vehicleId === params.vehicleId);
   if (!veh) return { success: false, error: 'Listing not found.' };
@@ -1264,9 +1155,10 @@ export function staticUpdateDealerListing(params: {
 
 export function staticUpgradeDealership(
   profile: UserProfile | null | undefined,
-  params: { dealershipId: string; currency: 'NGN' | 'CAD' }
+  params: { dealershipId: string; currency: 'NGN' | 'CAD'; externalDealership?: any }
 ) {
   const store = getSeededDealershipsStore();
+  if (params.externalDealership) upsertLocalDealership(store, params.externalDealership);
   const dlr = store.dealerships.find((d) => d.id === params.dealershipId);
   if (!dlr) return { success: false, error: 'Dealership not found.' };
   if (dlr.showroomLevel >= 5) return { success: false, error: 'Already at Tier 5 max.' };
@@ -1286,9 +1178,10 @@ export function staticUpgradeDealership(
 
 export function staticBuyPublicVehicle(
   profile: UserProfile | null | undefined,
-  params: { dealershipId: string; vehicleId: string; currency: 'NGN' | 'CAD' }
+  params: { dealershipId: string; vehicleId: string; currency: 'NGN' | 'CAD'; externalDealership?: any }
 ) {
   const store = getSeededDealershipsStore();
+  if (params.externalDealership) upsertLocalDealership(store, params.externalDealership);
   const dlr = store.dealerships.find((d) => d.id === params.dealershipId);
   const veh = dlr?.inventory.find((v: any) => v.vehicleId === params.vehicleId && v.status === 'AVAILABLE');
   if (!veh) return { success: false, error: 'Vehicle is no longer available.' };
@@ -1334,7 +1227,7 @@ export function staticBuyPublicVehicle(
   };
 
   lsWrite(STATIC_DEALERSHIPS_KEY, store);
-  return { success: true, buyerVehicleAsset, account: debit.account };
+  return { success: true, buyerVehicleAsset, dealership: dlr, account: debit.account };
 }
 
 // ============================================================================

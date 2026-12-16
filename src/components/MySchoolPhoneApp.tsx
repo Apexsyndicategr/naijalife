@@ -34,6 +34,12 @@ import {
   staticUpdateSchoolTuition,
   staticUpgradeSchool,
 } from '../utils/staticApiFallback';
+import {
+  fetchWorldSchoolsFromFirestore,
+  isRealCitizenEntity,
+  mergeRealWorldEntities,
+  syncWorldSchoolToFirestore,
+} from '../services/worldEntitiesService';
 
 interface MySchoolPhoneAppProps {
   userProfile: UserProfile | null;
@@ -123,34 +129,47 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
   const fetchSchoolState = useCallback(async () => {
     try {
       const token = await getToken();
-      const res = await safeFetchApiJson('/api/schools/state', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const [res, fsSchools] = await Promise.all([
+        safeFetchApiJson('/api/schools/state', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }),
+        fetchWorldSchoolsFromFirestore(),
+      ]);
+      const fb = staticGetSchoolsState(userProfile);
+      const apiSchools = res.apiAvailable && res.ok && res.data?.success ? res.data.schools : null;
+      const mergedSchools = mergeRealWorldEntities([apiSchools, fb.schools, fsSchools]);
+      const uid = userProfile?.uid;
+      const mergedEnrollments = uid
+        ? mergedSchools.flatMap((s: any) =>
+            (s.enrollments || [])
+              .filter(
+                (e: any) =>
+                  e.studentUid === uid ||
+                  (userProfile?.username && e.studentUsername === userProfile.username)
+              )
+              .map((e: any) => ({ ...e, schoolName: s.name }))
+          )
+        : [];
+
       if (res.apiAvailable && res.ok && res.data?.success) {
         setSchoolTypes(res.data.schoolTypes || SHARED_SCHOOL_TYPES);
         setCourseCatalog(res.data.courseCatalog || SHARED_SCHOOL_COURSE_CATALOG);
-        setSchools(res.data.schools || []);
-        setMyEnrollments(res.data.myEnrollments || []);
-        const mine = (res.data.schools || []).filter((s: any) => s.ownerUid === userProfile?.uid);
-        if (mine.length > 0 && !selectedOwnerSchoolId) {
-          setSelectedOwnerSchoolId(mine[0].id);
-        }
-        return;
+      } else {
+        setSchoolTypes(fb.schoolTypes);
+        setCourseCatalog(fb.courseCatalog);
       }
-      const fb = staticGetSchoolsState(userProfile);
-      setSchoolTypes(fb.schoolTypes);
-      setCourseCatalog(fb.courseCatalog);
-      setSchools(fb.schools);
-      setMyEnrollments(fb.myEnrollments);
-      const mine = fb.schools.filter((s: any) => s.ownerUid === (userProfile?.uid || 'guest'));
+      setSchools(mergedSchools);
+      setMyEnrollments(mergedEnrollments);
+      const mine = mergedSchools.filter((s: any) => Boolean(uid) && s.ownerUid === uid);
       if (mine.length > 0 && !selectedOwnerSchoolId) {
         setSelectedOwnerSchoolId(mine[0].id);
       }
     } catch {
       const fb = staticGetSchoolsState(userProfile);
+      const realSchools = mergeRealWorldEntities([fb.schools]);
       setSchoolTypes(fb.schoolTypes);
       setCourseCatalog(fb.courseCatalog);
-      setSchools(fb.schools);
+      setSchools(realSchools);
       setMyEnrollments(fb.myEnrollments);
     } finally {
       setLoading(false);
@@ -169,7 +188,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     };
   }, [fetchSchoolState]);
 
-  const myOwnedSchools = schools.filter((s) => s.ownerUid === userProfile?.uid);
+  const myOwnedSchools = schools.filter((s) => Boolean(userProfile?.uid) && s.ownerUid === userProfile?.uid && isRealCitizenEntity(s));
   const activeOwnerSchool =
     myOwnedSchools.find((s) => s.id === selectedOwnerSchoolId) || myOwnedSchools[0] || null;
 
@@ -245,6 +264,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
       syncProfileWalletFromAccount(data.account, data.licenseDocument);
       setNewName('');
       setSelectedOwnerSchoolId(data.school.id);
+      await syncWorldSchoolToFirestore(data.school).catch(() => {});
       await fetchSchoolState();
       onShowToast(`${data.school.name} charter approved! Campus construction has begun.`);
       triggerSound?.('coin');
@@ -291,6 +311,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           currency: payCurrency,
           tuitionNGN: payCurrency === 'NGN' && tuitionVal > 0 ? tuitionVal : undefined,
           tuitionCAD: payCurrency === 'CAD' && tuitionVal > 0 ? tuitionVal : undefined,
+          externalSchool: activeOwnerSchool,
         });
         if (!data.success) {
           onShowToast(data.error || 'Failed adding department.');
@@ -300,6 +321,9 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
       }
       syncProfileWalletFromAccount(data.account);
       setCustomTuitionInput('');
+      if (data.school) {
+        await syncWorldSchoolToFirestore(data.school).catch(() => {});
+      }
       await fetchSchoolState();
       onShowToast('Department accredited and added to school prospectus!');
       triggerSound?.('coin');
@@ -329,17 +353,23 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           ...(payCurrency === 'CAD' ? { tuitionCAD: raw } : { tuitionNGN: raw }),
         }),
       });
+      let updatedSchool = res.data?.school;
       if (res.apiAvailable) {
         if (!res.ok) {
           onShowToast(res.data?.error || 'Could not update tuition.');
           return;
         }
       } else {
-        staticUpdateSchoolTuition({
+        const stOut = staticUpdateSchoolTuition({
           schoolId: activeOwnerSchool.id,
           courseId,
           ...(payCurrency === 'CAD' ? { tuitionCAD: raw } : { tuitionNGN: raw }),
+          externalSchool: activeOwnerSchool,
         });
+        updatedSchool = stOut.school;
+      }
+      if (updatedSchool) {
+        await syncWorldSchoolToFirestore(updatedSchool).catch(() => {});
       }
       await fetchSchoolState();
       onShowToast('Tuition schedule updated.');
@@ -374,7 +404,11 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           return;
         }
       } else {
-        data = staticUpgradeSchool(userProfile, { schoolId: activeOwnerSchool.id, currency: payCurrency });
+        data = staticUpgradeSchool(userProfile, {
+          schoolId: activeOwnerSchool.id,
+          currency: payCurrency,
+          externalSchool: activeOwnerSchool,
+        });
         if (!data.success) {
           onShowToast(data.error || 'Upgrade failed.');
           triggerSound?.('alert');
@@ -382,6 +416,9 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
         }
       }
       syncProfileWalletFromAccount(data.account);
+      if (data.school) {
+        await syncWorldSchoolToFirestore(data.school).catch(() => {});
+      }
       await fetchSchoolState();
       onShowToast(`Campus upgraded to Tier ${data.school.facilityLevel}!`);
       triggerSound?.('coin');
@@ -407,18 +444,24 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           admissionNote: admissionNoteInput,
         }),
       });
+      let updatedSchool = res.data?.school;
       if (res.apiAvailable) {
         if (!res.ok) {
           onShowToast(res.data?.error || 'Failed updating rules.');
           return;
         }
       } else {
-        staticUpdateSchoolAdmission({
+        const admOut = staticUpdateSchoolAdmission({
           schoolId: activeOwnerSchool.id,
           openEnrollment: openEnrollInput,
           minCodingLevel: minLevelInput,
           admissionNote: admissionNoteInput,
+          externalSchool: activeOwnerSchool,
         });
+        updatedSchool = admOut.school;
+      }
+      if (updatedSchool) {
+        await syncWorldSchoolToFirestore(updatedSchool).catch(() => {});
       }
       await fetchSchoolState();
       onShowToast('Admission criteria updated.');
@@ -433,6 +476,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     if (busyKey) return;
     setBusyKey(`enr_${schoolId}_${courseId}`);
     try {
+      const targetSchool = schools.find((s) => s.id === schoolId);
       const token = await getToken();
       const res = await safeFetchApiJson('/api/schools/enroll', {
         method: 'POST',
@@ -459,6 +503,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           courseId,
           currency: payCurrency,
           codingLevel: userProfile?.codingLevel || 1,
+          externalSchool: targetSchool,
         });
         if (!data.success) {
           onShowToast(data.error || 'Enrollment could not be completed.');
@@ -467,6 +512,9 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
         }
       }
       syncProfileWalletFromAccount(data.account);
+      if (data.school) {
+        await syncWorldSchoolToFirestore(data.school).catch(() => {});
+      }
       await fetchSchoolState();
       setTab('study');
       onShowToast(`Enrolled in ${data.enrollment.courseTitle}! Open Study Portal to earn your certificate.`);
@@ -480,6 +528,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
 
   const handleReadLesson = async (schoolId: string, courseId: string, lessonIndex: number) => {
     try {
+      const targetSchool = schools.find((s) => s.id === schoolId);
       const token = await getToken();
       const res = await safeFetchApiJson('/api/schools/lesson', {
         method: 'POST',
@@ -488,13 +537,30 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
       });
       if (res.apiAvailable) {
         if (res.ok) {
+          if (targetSchool && res.data?.enrollment) {
+            const patched = {
+              ...targetSchool,
+              enrollments: (targetSchool.enrollments || []).map((e: any) =>
+                e.enrollmentId === res.data.enrollment.enrollmentId ? res.data.enrollment : e
+              ),
+            };
+            await syncWorldSchoolToFirestore(patched).catch(() => {});
+          }
           await fetchSchoolState();
           onShowToast(`Lesson ${lessonIndex + 1} completed!`);
         } else {
           onShowToast(res.data?.error || 'Could not record lesson completion.');
         }
       } else {
-        staticCompleteSchoolLesson(userProfile, { schoolId, courseId, lessonIndex });
+        const stOut = staticCompleteSchoolLesson(userProfile, {
+          schoolId,
+          courseId,
+          lessonIndex,
+          externalSchool: targetSchool,
+        });
+        if (stOut.school) {
+          await syncWorldSchoolToFirestore(stOut.school).catch(() => {});
+        }
         await fetchSchoolState();
         onShowToast(`Lesson ${lessonIndex + 1} completed!`);
       }
@@ -512,6 +578,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     }
     setBusyKey('exam');
     try {
+      const targetSchool = schools.find((s) => s.id === schoolId);
       const token = await getToken();
       const res = await safeFetchApiJson('/api/schools/exam', {
         method: 'POST',
@@ -535,6 +602,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           courseId,
           assignmentSummary: assignmentText,
           answers,
+          externalSchool: targetSchool,
         });
         if (!data.success) {
           onShowToast(data.error || 'Submission failed.');
@@ -543,6 +611,17 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
       }
       if (data.certificateDocument) {
         syncProfileWalletFromAccount(null, data.certificateDocument);
+      }
+      if (data.school) {
+        await syncWorldSchoolToFirestore(data.school).catch(() => {});
+      } else if (targetSchool && data.enrollment) {
+        const patched = {
+          ...targetSchool,
+          enrollments: (targetSchool.enrollments || []).map((e: any) =>
+            e.enrollmentId === data.enrollment.enrollmentId ? data.enrollment : e
+          ),
+        };
+        await syncWorldSchoolToFirestore(patched).catch(() => {});
       }
       await fetchSchoolState();
       if (data.passed) {
@@ -642,9 +721,10 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           {filteredSchools.length === 0 ? (
             <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-6 text-center space-y-2">
               <GraduationCap className="w-8 h-8 text-emerald-400 mx-auto" />
-              <p className="text-xs font-bold text-white">No player schools built yet.</p>
+              <p className="text-xs font-bold text-white">No citizen-established schools yet.</p>
               <p className="text-[11px] text-zinc-400">
-                Switch to <strong className="text-emerald-300">My School</strong> to charter the first academy or university on the 3D map!
+                Only real citizen-founded campuses appear across all servers. Switch to{' '}
+                <strong className="text-emerald-300">My School</strong> to charter the first academy or university!
               </p>
             </div>
           ) : (

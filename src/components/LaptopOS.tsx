@@ -44,6 +44,12 @@ import {
   staticGetSchoolsState,
   staticRunUndergroundOp,
 } from '../utils/staticApiFallback';
+import {
+  fetchWorldDealershipsFromFirestore,
+  fetchWorldSchoolsFromFirestore,
+  isRealCitizenEntity,
+  mergeRealWorldEntities,
+} from '../services/worldEntitiesService';
 
 export interface LaptopOSProps {
   isOpen: boolean;
@@ -331,10 +337,12 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
   const loadWorkstationData = useCallback(async () => {
     try {
       const headers = await getAuthBearerHeaders();
-      const [lapRes, schRes, dlrRes] = await Promise.all([
+      const [lapRes, schRes, dlrRes, fsSchools, fsDealers] = await Promise.all([
         safeFetchApiJson<any>('/api/laptops/state', { headers }),
         safeFetchApiJson<any>('/api/schools/state', { headers }),
         safeFetchApiJson<any>('/api/dealerships/state', { headers }),
+        fetchWorldSchoolsFromFirestore(),
+        fetchWorldDealershipsFromFirestore(),
       ]);
       if (lapRes.apiAvailable && lapRes.ok && Array.isArray(lapRes.data?.catalog)) {
         setCatalog(lapRes.data.catalog);
@@ -342,32 +350,38 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
         setCatalog(LAPTOP_CATALOG);
       }
 
-      const schData = schRes.apiAvailable && schRes.ok ? schRes.data : staticGetSchoolsState(userProfile);
-      if (schData?.success && Array.isArray(schData.schools)) {
-        setOwnedSchools(
-          schData.schools.filter(
-            (sc: any) =>
-              sc.ownerUid === userProfile.uid ||
-              (userProfile.username && sc.ownerUsername === userProfile.username)
-          )
-        );
-      }
+      const schFallback = staticGetSchoolsState(userProfile);
+      const apiSchools = schRes.apiAvailable && schRes.ok ? schRes.data?.schools : null;
+      const mergedSchools = mergeRealWorldEntities([apiSchools, schFallback.schools, fsSchools]);
+      setOwnedSchools(
+        mergedSchools.filter(
+          (sc: any) =>
+            isRealCitizenEntity(sc) &&
+            (sc.ownerUid === userProfile.uid ||
+              (userProfile.username && sc.ownerUsername === userProfile.username))
+        )
+      );
 
-      const dlrData = dlrRes.apiAvailable && dlrRes.ok ? dlrRes.data : staticGetDealershipsState();
-      if (dlrData?.success && Array.isArray(dlrData.dealerships)) {
-        setOwnedDealerships(
-          dlrData.dealerships.filter(
-            (d: any) =>
-              d.ownerUid === userProfile.uid ||
-              (userProfile.username && d.ownerUsername === userProfile.username)
-          )
-        );
-      }
+      const dlrFallback = staticGetDealershipsState();
+      const apiDealers = dlrRes.apiAvailable && dlrRes.ok ? dlrRes.data?.dealerships : null;
+      const mergedDealers = mergeRealWorldEntities([apiDealers, dlrFallback.dealerships, fsDealers]);
+      setOwnedDealerships(
+        mergedDealers.filter(
+          (d: any) =>
+            isRealCitizenEntity(d) &&
+            (d.ownerUid === userProfile.uid ||
+              (userProfile.username && d.ownerUsername === userProfile.username))
+        )
+      );
     } catch {
       const schFallback = staticGetSchoolsState(userProfile);
       const dlrFallback = staticGetDealershipsState();
-      setOwnedSchools(schFallback.schools.filter((sc: any) => sc.ownerUid === userProfile.uid));
-      setOwnedDealerships(dlrFallback.dealerships.filter((d: any) => d.ownerUid === userProfile.uid));
+      setOwnedSchools(
+        mergeRealWorldEntities([schFallback.schools]).filter((sc: any) => sc.ownerUid === userProfile.uid)
+      );
+      setOwnedDealerships(
+        mergeRealWorldEntities([dlrFallback.dealerships]).filter((d: any) => d.ownerUid === userProfile.uid)
+      );
     }
   }, [userProfile]);
 

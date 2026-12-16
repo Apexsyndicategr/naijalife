@@ -617,6 +617,74 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["trackId", "chunkIndex", "chunkData", "createdAt"]
+    },
+    "WorldSchool": {
+      "title": "WorldSchool",
+      "description": "Real citizen-established academic institution visible globally across all servers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "motto": { "type": "string", "maxLength": 160 },
+        "brandColor": { "type": "string", "maxLength": 32 },
+        "schoolTypeId": { "type": "string", "maxLength": 48 },
+        "schoolTypeName": { "type": "string", "maxLength": 64 },
+        "poiType": { "type": "string", "maxLength": 32 },
+        "floorsCount": { "type": "number" },
+        "stateId": { "type": "string", "maxLength": 32 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NGN", "CAD"] },
+        "status": { "type": "string", "enum": ["UNDER_CONSTRUCTION", "COMPLETED"] },
+        "startedAt": { "type": "number" },
+        "completesAt": { "type": "number" },
+        "facilityLevel": { "type": "number" },
+        "maxStudents": { "type": "number" },
+        "admissionRules": { "type": "object" },
+        "courses": { "type": "array" },
+        "enrollments": { "type": "array" },
+        "ledger": { "type": "array" },
+        "totalRevenueNGN": { "type": "number" },
+        "totalRevenueCAD": { "type": "number" },
+        "totalExpensesNGN": { "type": "number" },
+        "totalExpensesCAD": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "ownerUsername", "name", "motto", "brandColor", "schoolTypeId", "schoolTypeName", "poiType", "floorsCount", "stateId", "x", "y", "currency", "status", "startedAt", "completesAt", "facilityLevel", "maxStudents", "admissionRules", "courses", "enrollments", "ledger", "totalRevenueNGN", "totalRevenueCAD", "totalExpensesNGN", "totalExpensesCAD", "visibility", "createdAt", "updatedAt"]
+    },
+    "WorldDealership": {
+      "title": "WorldDealership",
+      "description": "Real citizen-established automotive dealership visible globally across all servers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "brandColor": { "type": "string", "maxLength": 32 },
+        "tierId": { "type": "string", "maxLength": 48 },
+        "tierName": { "type": "string", "maxLength": 64 },
+        "floorsCount": { "type": "number" },
+        "stateId": { "type": "string", "maxLength": 32 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NGN", "CAD"] },
+        "showroomLevel": { "type": "number" },
+        "maxSlots": { "type": "number" },
+        "totalRevenueNGN": { "type": "number" },
+        "totalRevenueCAD": { "type": "number" },
+        "totalSoldCount": { "type": "number" },
+        "inventory": { "type": "array" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "ownerUsername", "name", "tagline", "brandColor", "tierId", "tierName", "floorsCount", "stateId", "x", "y", "currency", "showroomLevel", "maxSlots", "totalRevenueNGN", "totalRevenueCAD", "totalSoldCount", "inventory", "visibility", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -659,6 +727,14 @@
     "/broadcast_chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/BroadcastChunk" },
       "description": "Chunked MP3 broadcast slices for cross-server audio playback."
+    },
+    "/world_schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/WorldSchool" },
+      "description": "Global registry of real citizen-established schools across all servers."
+    },
+    "/world_dealerships/{dealershipId}": {
+      "schema": { "$ref": "#/entities/WorldDealership" },
+      "description": "Global registry of real citizen-established dealerships across all servers."
     }
   }
 }

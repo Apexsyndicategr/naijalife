@@ -2340,14 +2340,19 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             (v: any) => v.isLuxuryAsset || ['jet', 'helicopter', 'yacht'].includes((v.category || '').toLowerCase())
                           );
 
-                          const validDocs = (userProfile?.ownedDocuments || []).filter((d) => {
-                            const isCan =
+                          const allCanDocs = (userProfile?.ownedDocuments || []).filter(
+                            (d) =>
                               d.country === 'Canada' ||
-                              ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type);
-                            const isExp = d.isExpired || (d.expiresAtTimestamp ? Date.now() > d.expiresAtTimestamp : false);
-                            return isCan && !isExp;
-                          });
-                          const hasValidVisa = validDocs.length > 0;
+                              ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)
+                          );
+                          const validDocs = allCanDocs.filter(
+                            (d) => !(d.isExpired || (d.expiresAtTimestamp ? Date.now() > d.expiresAtTimestamp : false))
+                          );
+                          const hasValidVisa =
+                            validDocs.length > 0 ||
+                            (allCanDocs.length === 0 &&
+                              (userProfile?.immigrationStatus === 'CANADA_VISA_APPROVED' ||
+                                userProfile?.immigrationStatus === 'CANADA_RESIDENT'));
 
                           const handleBookCanadaFlight = (isPrivate = false) => {
                             if (!isPlayerInCanada && !hasValidVisa) {
@@ -5004,11 +5009,19 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
               });
               const missingPrereqs = prereqChecks.filter((c) => !c.found);
               const allPrereqsVerified = missingPrereqs.length === 0;
-              const isClearedForCanada = ownedDocs.some(
+              const allCanClearanceDocs = ownedDocs.filter(
                 (d) =>
-                  (d.country === 'Canada' || ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)) &&
-                  !d.isExpired
+                  d.country === 'Canada' ||
+                  ['visa', 'study_permit', 'work_permit', 'residence_permit', 'pr_card', 'citizenship'].includes(d.type)
               );
+              const activeCanadaVisas = allCanClearanceDocs.filter(
+                (d) => !(d.isExpired || (d.expiresAtTimestamp ? Date.now() > d.expiresAtTimestamp : false))
+              );
+              const isClearedForCanada =
+                activeCanadaVisas.length > 0 ||
+                (allCanClearanceDocs.length === 0 &&
+                  (userProfile?.immigrationStatus === 'CANADA_VISA_APPROVED' ||
+                    userProfile?.immigrationStatus === 'CANADA_RESIDENT'));
 
               const obtainPrereqDoc = (item: typeof PREREQ_DOCS[number]) => {
                 const avail = getEffectiveNGN();
@@ -5046,13 +5059,38 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                     },
                     ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : []),
                   ];
-                  const ok = isOwner
-                    ? (persistProfileUpdate({ ...userProfile, ownedDocuments: nextDocs, receipts: nextReceipts }), true)
-                    : debitNGNProfile(item.feeNGN, { ownedDocuments: nextDocs, receipts: nextReceipts });
-                  if (!ok) {
-                    onShowToast(`Insufficient funds! Need ₦${item.feeNGN.toLocaleString()}.`);
-                    triggerSound?.('alert');
-                    return;
+                  if (isOwner) {
+                    const updated: UserProfile = {
+                      ...userProfile,
+                      ownedDocuments: nextDocs,
+                      receipts: nextReceipts,
+                    };
+                    persistProfileUpdate(updated);
+                    if (userProfile.uid) {
+                      syncProfileToCloud(userProfile.uid, {
+                        ownedDocuments: nextDocs,
+                        receipts: nextReceipts,
+                      }).catch(() => {});
+                    }
+                  } else {
+                    const ok = debitNGNProfile(item.feeNGN, { ownedDocuments: nextDocs, receipts: nextReceipts });
+                    if (!ok) {
+                      onShowToast(`Insufficient funds! Need ₦${item.feeNGN.toLocaleString()}.`);
+                      triggerSound?.('alert');
+                      return;
+                    }
+                    if (userProfile.uid) {
+                      const nextKobo = subtractMinorUnits(
+                        parseMinorString(userProfile.ngnKobo, moneyNGN),
+                        majorToMinor(item.feeNGN)
+                      );
+                      syncProfileToCloud(userProfile.uid, {
+                        ngnKobo: nextKobo,
+                        bankNaira: minorToMajorNumber(nextKobo),
+                        ownedDocuments: nextDocs,
+                        receipts: nextReceipts,
+                      }).catch(() => {});
+                    }
                   }
                 } else {
                   onUpdateMoney(-item.feeNGN);
@@ -5096,7 +5134,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   targetProvince: visaAnswerDest,
                 });
 
-                if (res.error && !res.error.includes('Sign in with a verified') && !res.error.includes('not initialized')) {
+                if (
+                  res.error &&
+                  res.apiAvailable !== false &&
+                  !res.error.includes('Sign in with a verified') &&
+                  !res.error.includes('not initialized') &&
+                  !res.error.includes('Server unavailable')
+                ) {
                   setIsSubmittingCanadaVisa(false);
                   onShowToast(res.error);
                   triggerSound?.('alert');
@@ -5121,6 +5165,9 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   costNGN: fee,
                   institution: 'IRCC Canada High Commission',
                 };
+
+                const nextImmStatus =
+                  canadaFormPurpose === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED';
 
                 const mergedDocs = Array.isArray(res.account?.ownedDocuments)
                   ? res.account.ownedDocuments
@@ -5149,21 +5196,37 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                     cashNaira: 0,
                     bankNaira: srvNgnMajor,
                     ownedDocuments: mergedDocs,
-                    immigrationStatus: canadaFormPurpose === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED',
+                    immigrationStatus: nextImmStatus,
                     receipts: nextReceipts,
                   });
+                  if (userProfile.uid) {
+                    syncProfileToCloud(userProfile.uid, {
+                      ngnKobo: res.account.ngnKobo,
+                      bankNaira: srvNgnMajor,
+                      ownedDocuments: mergedDocs,
+                      immigrationStatus: nextImmStatus,
+                      receipts: nextReceipts,
+                    }).catch(() => {});
+                  }
                 } else if (userProfile) {
                   if (isOwner) {
                     persistProfileUpdate({
                       ...userProfile,
                       ownedDocuments: mergedDocs,
-                      immigrationStatus: canadaFormPurpose === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED',
+                      immigrationStatus: nextImmStatus,
                       receipts: nextReceipts,
                     });
+                    if (userProfile.uid) {
+                      syncProfileToCloud(userProfile.uid, {
+                        ownedDocuments: mergedDocs,
+                        immigrationStatus: nextImmStatus,
+                        receipts: nextReceipts,
+                      }).catch(() => {});
+                    }
                   } else {
                     const debited = debitNGNProfile(fee, {
                       ownedDocuments: mergedDocs,
-                      immigrationStatus: canadaFormPurpose === 'Permanent Relocation' ? 'CANADA_RESIDENT' : 'CANADA_VISA_APPROVED',
+                      immigrationStatus: nextImmStatus,
                       receipts: nextReceipts,
                     });
                     if (!debited) {
@@ -5171,6 +5234,19 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                       onShowToast(`Insufficient funds! Fee is ₦${fee.toLocaleString()}.`);
                       triggerSound?.('alert');
                       return;
+                    }
+                    if (userProfile.uid) {
+                      const nextKobo = subtractMinorUnits(
+                        parseMinorString(userProfile.ngnKobo, moneyNGN),
+                        majorToMinor(fee)
+                      );
+                      syncProfileToCloud(userProfile.uid, {
+                        ngnKobo: nextKobo,
+                        bankNaira: minorToMajorNumber(nextKobo),
+                        ownedDocuments: mergedDocs,
+                        immigrationStatus: nextImmStatus,
+                        receipts: nextReceipts,
+                      }).catch(() => {});
                     }
                   }
                 } else {
@@ -5213,11 +5289,53 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                     </div>
                   </div>
 
-                  {/* Stepper Progress Bar (Steps 1-8) */}
+                  {/* Issued Canada Visas & Active Travel Clearances Summary */}
+                  <div className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono uppercase font-black text-zinc-300">
+                        Your Canada Visas &amp; Travel Clearances
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-black ${
+                          isClearedForCanada
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        }`}
+                      >
+                        {isClearedForCanada ? 'CLEARED FOR CANADA' : 'VISA REQUIRED'}
+                      </span>
+                    </div>
+                    {activeCanadaVisas.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {activeCanadaVisas.map((visaDoc) => (
+                          <div
+                            key={visaDoc.id}
+                            className="p-2 rounded-xl bg-emerald-950/30 border border-emerald-500/35 flex items-center justify-between gap-2 text-[10px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-black text-emerald-200 truncate">{visaDoc.title}</div>
+                              <div className="text-[9px] font-mono text-zinc-400">
+                                #{visaDoc.documentNumber || 'IRCC'} · Valid: {visaDoc.expiryDate || 'Active'}
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded bg-emerald-500 text-black font-black text-[9px] shrink-0">
+                              ACTIVE
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-zinc-400">
+                        No active Canada Visa on your account yet. Choose a Visa or Permit stream below to apply.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Stepper Progress Bar (Steps 1-7) */}
                   <div className="grid grid-cols-7 gap-1 bg-zinc-950 border border-zinc-800 rounded-xl p-1.5">
                     {[
-                      { step: 1 as const, label: 'Country' },
-                      { step: 2 as const, label: 'Purpose' },
+                      { step: 1 as const, label: 'Visas' },
+                      { step: 2 as const, label: 'Stream' },
                       { step: 3 as const, label: 'Docs' },
                       { step: 4 as const, label: 'Form' },
                       { step: 5 as const, label: 'Verify' },
@@ -5247,36 +5365,73 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                     })}
                   </div>
 
-                  {/* STEP 1: DESTINATION SELECTOR — CANADA ONLY */}
+                  {/* STEP 1: DESTINATION & AVAILABLE CANADA VISAS */}
                   {immWizardStep === 1 && (
                     <div className="p-4 rounded-2xl bg-zinc-950 border border-red-500/40 space-y-3">
-                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 1 of 10 · Destination Selector</div>
-                      <h4 className="text-xs font-black text-white">Select Destination Country</h4>
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 1 · Canada Visas &amp; Permits Desk</div>
+                      <h4 className="text-xs font-black text-white">Select a Canada Visa to Apply</h4>
 
-                      <div className="p-3 rounded-xl bg-red-950/35 border-2 border-red-500/70 flex items-center justify-between">
+                      <div className="p-3 rounded-xl bg-red-950/35 border border-red-500/50 flex items-center justify-between">
                         <div className="flex items-center gap-2.5">
                           <span className="text-2xl">🇨🇦</span>
                           <div>
                             <div className="text-xs font-black text-white">Canada (Federal &amp; Provincial)</div>
-                            <div className="text-[10px] text-emerald-300 font-bold">Sole Open International Destination · 150 Cities</div>
+                            <div className="text-[10px] text-emerald-300 font-bold">Open International Corridor · 150 Cities</div>
                           </div>
                         </div>
                         <span className="px-2 py-0.5 rounded bg-emerald-500 text-black font-black text-[9px]">SELECTED</span>
                       </div>
 
-                      <div className="p-2.5 rounded-xl bg-zinc-900/70 border border-zinc-800 text-[10px] text-zinc-400">
-                        Notice: International immigration processing is restricted exclusively to <strong className="text-white">Canada</strong>. Simulated in-game visas and permits are issued strictly for in-game travel and border clearance.
+                      <div className="space-y-1.5">
+                        {Object.values(PURPOSE_PATHWAYS).map((p) => {
+                          const selected = canadaFormPurpose === p.purpose;
+                          const ownedMatching = activeCanadaVisas.some((d) => d.type === p.permitType);
+                          return (
+                            <button
+                              key={p.purpose}
+                              type="button"
+                              onClick={() => {
+                                setCanadaFormPurpose(p.purpose);
+                                setCanadaFormDuration(p.stayLabel);
+                                triggerSound?.('coin');
+                              }}
+                              className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                                selected
+                                  ? 'bg-red-950/45 border-red-500 shadow-md'
+                                  : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-600'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-lg shrink-0">{p.icon}</span>
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-black text-white flex items-center gap-1.5">
+                                    <span className="truncate">{p.badge}</span>
+                                    {ownedMatching && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[8px] font-mono">
+                                        OWNED
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[9px] text-zinc-400 truncate">{p.permitTitle}</div>
+                                </div>
+                              </div>
+                              <span className="text-[10px] font-mono font-black text-amber-300 shrink-0">
+                                ₦{p.feeNGN.toLocaleString()}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
 
                       <button
                         type="button"
                         onClick={() => {
-                          setImmWizardStep(2);
+                          setImmWizardStep(3);
                           triggerSound?.('coin');
                         }}
                         className="w-full py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-black text-xs cursor-pointer"
                       >
-                        Step 2: Choose Purpose of Travel →
+                        Apply for {activePathway.badge} →
                       </button>
                     </div>
                   )}
@@ -5284,8 +5439,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   {/* STEP 2: PURPOSE OF TRAVEL */}
                   {immWizardStep === 2 && (
                     <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-3">
-                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 2 of 10 · Travel Category</div>
-                      <h4 className="text-xs font-black text-white">Select Purpose of Travel to Canada</h4>
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 2 · Visa &amp; Permit Stream</div>
+                      <h4 className="text-xs font-black text-white">Select Canada Visa Category</h4>
 
                       <div className="space-y-2">
                         {(Object.values(PURPOSE_PATHWAYS)).map((p) => {
@@ -5308,7 +5463,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                               <div className="flex items-start gap-2">
                                 <span className="text-xl">{p.icon}</span>
                                 <div>
-                                  <div className="text-xs font-black text-white">{p.label}</div>
+                                  <div className="text-xs font-black text-white">{p.permitTitle}</div>
                                   <div className="text-[10px] text-zinc-400">{p.summary}</div>
                                   <div className="text-[9px] font-mono text-sky-300 mt-0.5">{p.badge} · {p.requiredPrereqs.length} Prerequisites</div>
                                 </div>
@@ -5335,7 +5490,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   {/* STEP 3: DYNAMIC REQUIRED DOCUMENTS CHECKLIST */}
                   {immWizardStep === 3 && (
                     <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-3">
-                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 3 of 10 · Dynamic Checklist ({activePathway.label})</div>
+                      <div className="text-[9px] font-mono text-red-400 uppercase font-bold">Step 3 · Dynamic Checklist ({activePathway.label})</div>
                       <h4 className="text-xs font-black text-white">Required Prerequisites for {activePathway.badge}</h4>
 
                       <div className="space-y-2">
@@ -5348,9 +5503,19 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                 <div className="text-[9px] text-zinc-400 font-mono">{spec.institution} · ₦{spec.feeNGN.toLocaleString()}</div>
                               </div>
                             </div>
-                            <span className={`px-2 py-0.5 rounded text-[9px] font-mono font-bold shrink-0 ${found ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
-                              {found ? 'Owned' : 'Required'}
-                            </span>
+                            {found ? (
+                              <span className="px-2 py-0.5 rounded text-[9px] font-mono font-bold shrink-0 bg-emerald-500/20 text-emerald-300">
+                                Owned
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => obtainPrereqDoc(spec)}
+                                className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-black text-[9px] shrink-0 cursor-pointer"
+                              >
+                                Obtain (₦{spec.feeNGN.toLocaleString()})
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
