@@ -148,7 +148,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         onShowToast(data.error || 'Could not establish dealership.');
         triggerSound?.('alert');
@@ -160,6 +160,8 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
       await fetchState();
       onShowToast(`${data.dealership.name} opened on the 3D map!`);
       triggerSound?.('coin');
+    } catch {
+      onShowToast('Network error establishing dealership.');
     } finally {
       setBusyKey(null);
     }
@@ -182,7 +184,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         onShowToast(data.error || 'Wholesale purchase failed.');
         triggerSound?.('alert');
@@ -192,6 +194,8 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
       await fetchState();
       onShowToast(`Stocked ${data.listing.name} into ${activeDealer.name} showroom inventory!`);
       triggerSound?.('coin');
+    } catch {
+      onShowToast('Network error buying wholesale vehicle.');
     } finally {
       setBusyKey(null);
     }
@@ -216,7 +220,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           ...(payCurrency === 'CAD' ? { sellingCAD: price } : { sellingNGN: price }),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         onShowToast(data.error || 'Could not update vehicle price.');
         return;
@@ -224,6 +228,8 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
       await fetchState();
       onShowToast('Showroom sticker price updated.');
       triggerSound?.('stamp');
+    } catch {
+      onShowToast('Network error updating listing price.');
     } finally {
       setBusyKey(null);
     }
@@ -244,7 +250,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         onShowToast(data.error || 'Upgrade failed.');
         triggerSound?.('alert');
@@ -254,6 +260,8 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
       await fetchState();
       onShowToast(`Showroom expanded to Tier ${data.dealership.showroomLevel}!`);
       triggerSound?.('coin');
+    } catch {
+      onShowToast('Network error upgrading showroom.');
     } finally {
       setBusyKey(null);
     }

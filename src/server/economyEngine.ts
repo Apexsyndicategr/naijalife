@@ -123,7 +123,11 @@ export function syncNumericMirrors(acc: ServerEconomyAccount): void {
  */
 export function ensureAccountMinorUnits(acc: ServerEconomyAccount, isOwnerAccount: boolean): void {
   acc.isOwner = isOwnerAccount;
-  if (typeof acc.ngnKobo !== 'string' || !DIGIT_ONLY_RE.test(acc.ngnKobo.trim())) {
+  const parsedNgn =
+    typeof acc.ngnKobo === 'string' && DIGIT_ONLY_RE.test(acc.ngnKobo.trim())
+      ? BigInt(acc.ngnKobo.trim())
+      : null;
+  if (parsedNgn === null || (isOwnerAccount && parsedNgn <= 0n)) {
     if (isOwnerAccount) {
       acc.ngnKobo = OWNER_INITIAL_NGN_KOBO;
     } else if (acc.bankNaira !== undefined || acc.cashNaira !== undefined) {
@@ -133,7 +137,11 @@ export function ensureAccountMinorUnits(acc: ServerEconomyAccount, isOwnerAccoun
       acc.ngnKobo = majorToMinor(150000).toString();
     }
   }
-  if (typeof acc.cadCents !== 'string' || !DIGIT_ONLY_RE.test(acc.cadCents.trim())) {
+  const parsedCad =
+    typeof acc.cadCents === 'string' && DIGIT_ONLY_RE.test(acc.cadCents.trim())
+      ? BigInt(acc.cadCents.trim())
+      : null;
+  if (parsedCad === null || (isOwnerAccount && parsedCad <= 0n)) {
     if (isOwnerAccount) {
       acc.cadCents = OWNER_INITIAL_CAD_CENTS;
     } else {

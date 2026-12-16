@@ -229,6 +229,9 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
         onShowToast(`Signed into ${data.account.bankName} (${data.account.accountNumber}).`);
         triggerSound?.('stamp');
       }
+    } catch {
+      onShowToast('Network error signing into bank account.');
+      triggerSound?.('alert');
     } finally {
       setBusy(false);
     }
@@ -289,6 +292,9 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
       setSection('account');
       onShowToast(`Opened ${data.account.bankName} account #${data.account.accountNumber}!`);
       triggerSound?.('coin');
+    } catch {
+      onShowToast('Network error creating bank account.');
+      triggerSound?.('alert');
     } finally {
       setBusy(false);
     }
@@ -345,6 +351,9 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
       );
       onLogAction('finance', `BANK Transfer Ref ${data.referenceNo}: ${amt} ${activeAccount.currency} -> ${data.destinationAccountNumber}`);
       triggerSound?.('coin');
+    } catch {
+      onShowToast('Network error executing transfer. No funds deducted.');
+      triggerSound?.('alert');
     } finally {
       setBusy(false);
     }
@@ -366,7 +375,7 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
           newPin4: nextPin,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         onShowToast(data.error || 'Could not update PIN.');
         triggerSound?.('alert');
@@ -377,6 +386,9 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
       setNextPin('');
       onShowToast('4-Digit transfer PIN updated securely.');
       triggerSound?.('stamp');
+    } catch {
+      onShowToast('Network error updating PIN.');
+      triggerSound?.('alert');
     } finally {
       setBusy(false);
     }

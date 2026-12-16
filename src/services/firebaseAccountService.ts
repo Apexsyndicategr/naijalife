@@ -351,11 +351,15 @@ export function hydrateUserProfile(
   const OWNER_CAD_CENTS = '99900000000000000000000000';
 
   const cloudNgnKobo =
-    typeof cloudProfile?.ngnKobo === 'string' && /^\d+$/.test(cloudProfile.ngnKobo)
+    typeof cloudProfile?.ngnKobo === 'string' &&
+    /^\d+$/.test(cloudProfile.ngnKobo) &&
+    (!ownerVerified || BigInt(cloudProfile.ngnKobo) > 0n)
       ? cloudProfile.ngnKobo
       : undefined;
   const cloudCadCents =
-    typeof cloudProfile?.cadCents === 'string' && /^\d+$/.test(cloudProfile.cadCents)
+    typeof cloudProfile?.cadCents === 'string' &&
+    /^\d+$/.test(cloudProfile.cadCents) &&
+    (!ownerVerified || BigInt(cloudProfile.cadCents) > 0n)
       ? cloudProfile.cadCents
       : undefined;
   const cloudSavNgnKobo =
@@ -533,6 +537,7 @@ export async function verifyAndProvisionOwnerServerSide(user: User, username: st
     return false;
   }
 
+  let backendOwnerOk = false;
   // Ask Express backend to confirm cryptographic token claims if available
   try {
     const res = await fetch('/api/auth/verify-owner', {
@@ -544,7 +549,10 @@ export async function verifyAndProvisionOwnerServerSide(user: User, username: st
       body: JSON.stringify({ username: unameLower }),
     });
 
-    if (res.status === 401 || res.status === 403) {
+    if (res.ok) {
+      const okBody = await res.json().catch(() => null);
+      if (okBody?.isOwner === true) backendOwnerOk = true;
+    } else if (res.status === 401 || res.status === 403) {
       const errBody = await res.json().catch(() => null);
       // Only abort immediately if backend returned a structured explicit denial from verifyStrictOwnerToken
       if (errBody && typeof errBody.error === 'string' && errBody.isOwner === false) {
@@ -578,7 +586,7 @@ export async function verifyAndProvisionOwnerServerSide(user: User, username: st
       updatedAt: serverTimestamp(),
     }).catch(() => {});
 
-    // Ensure Owner initial wealth (999 Sextillion NGN & CAD) exists ONCE on /profiles/{uid}; never overwrite if ngnKobo is already stored!
+    // Ensure Owner initial wealth (999 Sextillion NGN & CAD) exists on /profiles/{uid}; heal if missing or corrupted to 0.
     const profileRef = doc(db, 'profiles', user.uid);
     const existingProfSnap = await getDoc(profileRef).catch(() => null);
     const existingData = existingProfSnap?.exists() ? existingProfSnap.data() : null;
@@ -588,19 +596,25 @@ export async function verifyAndProvisionOwnerServerSide(user: User, username: st
       isSnapPlus: true,
       updatedAt: serverTimestamp(),
     };
-    if (!existingData?.ngnKobo) {
+    const needsNgnHeal = !existingData?.ngnKobo || String(existingData.ngnKobo) === '0';
+    const needsCadHeal = !existingData?.cadCents || String(existingData.cadCents) === '0';
+    if (needsNgnHeal || needsCadHeal) {
       const SEXTILLION_999 = 9.99e23;
-      ownerUpdatePayload.cashNaira = 0;
-      ownerUpdatePayload.bankNaira = SEXTILLION_999;
-      ownerUpdatePayload.ngnKobo = '99900000000000000000000000';
-      ownerUpdatePayload.bankCAD = SEXTILLION_999;
-      ownerUpdatePayload.cadCents = '99900000000000000000000000';
-      ownerUpdatePayload.savingsCAD = 0;
-      ownerUpdatePayload.savingsCadCents = '0';
-      ownerUpdatePayload.savingsNgnKobo = '0';
-      ownerUpdatePayload.cashUSD = 1000000000;
-      ownerUpdatePayload.cashGBP = 1000000000;
-      ownerUpdatePayload.cashEUR = 1000000000;
+      if (needsNgnHeal) {
+        ownerUpdatePayload.cashNaira = 0;
+        ownerUpdatePayload.bankNaira = SEXTILLION_999;
+        ownerUpdatePayload.ngnKobo = '99900000000000000000000000';
+      }
+      if (needsCadHeal) {
+        ownerUpdatePayload.bankCAD = SEXTILLION_999;
+        ownerUpdatePayload.cadCents = '99900000000000000000000000';
+      }
+      ownerUpdatePayload.savingsCAD = existingData?.savingsCAD ?? 0;
+      ownerUpdatePayload.savingsCadCents = existingData?.savingsCadCents ?? '0';
+      ownerUpdatePayload.savingsNgnKobo = existingData?.savingsNgnKobo ?? '0';
+      ownerUpdatePayload.cashUSD = existingData?.cashUSD ?? 1000000000;
+      ownerUpdatePayload.cashGBP = existingData?.cashGBP ?? 1000000000;
+      ownerUpdatePayload.cashEUR = existingData?.cashEUR ?? 1000000000;
     }
     await updateDoc(profileRef, ownerUpdatePayload).catch(() => {});
 
@@ -618,7 +632,7 @@ export async function verifyAndProvisionOwnerServerSide(user: User, username: st
 
     return true;
   } catch {
-    return false;
+    return backendOwnerOk;
   }
 }
 
@@ -1053,6 +1067,54 @@ export async function loadAuthenticatedCitizenSession(user: User): Promise<Login
         isOwner: cached.ownerVerified,
       };
     }
+    try {
+      const idToken = await user.getIdToken();
+      const syncResp = await fetch('/api/economy/sync-account', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ profile: {} }),
+      });
+      if (syncResp.ok) {
+        const syncData = await syncResp.json().catch(() => null);
+        const srv = syncData?.account;
+        if (srv?.username) {
+          const ownerVerified =
+            Boolean(srv.isOwner) &&
+            isStrictOwnerIdentity({
+              email: user.email,
+              emailVerified: user.emailVerified,
+              username: srv.username,
+            });
+          const fallbackAcct: CloudUserAccount = {
+            uid,
+            username: srv.username,
+            usernameLower: String(srv.usernameLower || srv.username).toLowerCase(),
+            role: ownerVerified ? 'owner' : 'citizen',
+            accountStatus: 'active',
+            emailVerified: true,
+          };
+          const hydrated = hydrateUserProfile(uid, fallbackAcct, null, srv, ownerVerified);
+          saveCloudSessionCache(uid, {
+            account: fallbackAcct,
+            privateInfo: null,
+            profile: hydrated,
+            ownerVerified,
+          });
+          return {
+            status: 'AUTHENTICATED',
+            user,
+            account: fallbackAcct,
+            privateInfo: null,
+            profile: hydrated,
+            cloudSave: null,
+            isOwner: ownerVerified,
+          };
+        }
+      }
+    } catch {}
     throw new Error('Cloud database daily read quota reached. Please try again after quota resets or upgrade your Firebase plan.');
   }
 
@@ -1381,12 +1443,47 @@ function loadCloudSessionCache(
   profile: UserProfile;
   ownerVerified: boolean;
 } | null {
+  const repairCached = (entry: {
+    account: CloudUserAccount;
+    privateInfo: CloudPrivateInfo | null;
+    profile: UserProfile;
+    ownerVerified: boolean;
+  }) => {
+    const ownerOk = isStrictOwnerIdentity({
+      email: email || entry.profile.email || entry.profile.gmail,
+      emailVerified: true,
+      username: entry.account.username || entry.profile.username,
+    });
+    if (ownerOk) {
+      const hasNgn = typeof entry.profile.ngnKobo === 'string' && /^\d+$/.test(entry.profile.ngnKobo) && BigInt(entry.profile.ngnKobo) > 0n;
+      const hasCad = typeof entry.profile.cadCents === 'string' && /^\d+$/.test(entry.profile.cadCents) && BigInt(entry.profile.cadCents) > 0n;
+      entry.ownerVerified = true;
+      entry.account = { ...entry.account, role: 'owner', emailVerified: true };
+      entry.profile = {
+        ...entry.profile,
+        email: email || entry.profile.email || OWNER_EMAIL,
+        gmail: email || entry.profile.gmail || OWNER_EMAIL,
+        role: 'owner',
+        isOwner: true,
+        isOwnerAccount: true,
+        isVerified: true,
+        socialClass: 'nepo',
+        ngnKobo: hasNgn ? entry.profile.ngnKobo : '99900000000000000000000000',
+        cadCents: hasCad ? entry.profile.cadCents : '99900000000000000000000000',
+        bankNaira: hasNgn ? entry.profile.bankNaira : 9.99e23,
+        bankCAD: hasCad ? entry.profile.bankCAD : 9.99e23,
+        cashNaira: 0,
+      };
+    }
+    return entry;
+  };
+
   try {
     const raw = localStorage.getItem(`naija_life_cloud_cache_v1_${uid}`);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed?.profile && parsed?.account) {
-        return parsed;
+        return repairCached(parsed);
       }
     }
     const sessRaw = localStorage.getItem('naija_life_active_citizen_v20_clean');
@@ -1398,7 +1495,7 @@ function loadCloudSessionCache(
           emailVerified: true,
           username: prof.username,
         });
-        return {
+        return repairCached({
           account: {
             uid,
             username: prof.username,
@@ -1410,7 +1507,7 @@ function loadCloudSessionCache(
           privateInfo: null,
           profile: prof,
           ownerVerified,
-        };
+        });
       }
     }
   } catch {}

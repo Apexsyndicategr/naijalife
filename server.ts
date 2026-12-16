@@ -285,8 +285,18 @@ async function verifyStrictOwnerToken(req: express.Request): Promise<{
   }
 
   const userFields = await fetchFirestoreUserFields(uid, idToken);
+  const serverAcc = economyEngine.store.accountsByUid[uid];
+  const legacyOwnerUid = citizensDB[OWNER_USERNAME]?.profile?.uid;
+  const fallbackUsernameLower =
+    serverAcc?.usernameLower === OWNER_USERNAME || (legacyOwnerUid && legacyOwnerUid === uid)
+      ? OWNER_USERNAME
+      : undefined;
+
   if (!userFields) {
-    return { ok: false, status: 403, error: 'Citizen account record could not be verified on database.' };
+    if (!fallbackUsernameLower) {
+      return { ok: false, status: 403, error: 'Citizen account record could not be verified on database.' };
+    }
+    return { ok: true, uid, email, usernameLower: fallbackUsernameLower };
   }
   if (userFields.accountStatus === 'suspended') {
     return { ok: false, status: 403, error: 'Account is suspended.' };
@@ -892,10 +902,13 @@ app.post('/api/economy/sync-account', async (req, res) => {
   const clientProfile = (req.body?.profile || {}) as Record<string, any>;
   const usernameRaw = String(clientProfile.username || userDoc?.usernameLower || uid.slice(0, 12)).trim();
   const usernameLower = usernameRaw.toLowerCase();
+  const ownerProfileUid = citizensDB[OWNER_USERNAME]?.profile?.uid;
   const isOwner =
     emailVerified &&
     email === OWNER_EMAIL &&
-    (userDoc?.usernameLower === OWNER_USERNAME || usernameLower === OWNER_USERNAME);
+    (userDoc?.usernameLower === OWNER_USERNAME ||
+      usernameLower === OWNER_USERNAME ||
+      (ownerProfileUid && ownerProfileUid === uid));
 
   let acc = economyEngine.store.accountsByUid[uid];
   if (!acc) {
@@ -905,10 +918,12 @@ app.post('/api/economy/sync-account', async (req, res) => {
       economyEngine.generateAccountNumber(uid);
     const spawnState = String(clientProfile.spawnStateId || legacyCitizen?.spawnStateId || 'lagos');
 
-    const initialNgnKobo = isOwner
-      ? typeof clientProfile.ngnKobo === 'string' && /^\d+$/.test(clientProfile.ngnKobo)
+    const validPositiveClientNgn =
+      typeof clientProfile.ngnKobo === 'string' && /^\d+$/.test(clientProfile.ngnKobo) && BigInt(clientProfile.ngnKobo) > 0n
         ? clientProfile.ngnKobo
-        : OWNER_INITIAL_NGN_KOBO
+        : null;
+    const initialNgnKobo = isOwner
+      ? validPositiveClientNgn || OWNER_INITIAL_NGN_KOBO
       : typeof clientProfile.ngnKobo === 'string' && /^\d+$/.test(clientProfile.ngnKobo)
       ? clientProfile.ngnKobo
       : typeof legacyCitizen?.ngnKobo === 'string' && /^\d+$/.test(legacyCitizen.ngnKobo)
@@ -918,10 +933,12 @@ app.post('/api/economy/sync-account', async (req, res) => {
           majorToMinor(legacyCitizen?.cashNaira ?? clientProfile.cashNaira ?? 50000)
         ).toString();
 
-    const initialCadCents = isOwner
-      ? typeof clientProfile.cadCents === 'string' && /^\d+$/.test(clientProfile.cadCents)
+    const validPositiveClientCad =
+      typeof clientProfile.cadCents === 'string' && /^\d+$/.test(clientProfile.cadCents) && BigInt(clientProfile.cadCents) > 0n
         ? clientProfile.cadCents
-        : OWNER_INITIAL_CAD_CENTS
+        : null;
+    const initialCadCents = isOwner
+      ? validPositiveClientCad || OWNER_INITIAL_CAD_CENTS
       : typeof clientProfile.cadCents === 'string' && /^\d+$/.test(clientProfile.cadCents)
       ? clientProfile.cadCents
       : typeof legacyCitizen?.cadCents === 'string' && /^\d+$/.test(legacyCitizen.cadCents)
@@ -1043,16 +1060,29 @@ async function ensureBackendAccount(
   clientProfile: Record<string, any> = {}
 ): Promise<ServerEconomyAccount> {
   const { uid, email, emailVerified, idToken } = tokenUser;
+  const ownerProfileUid = citizensDB[OWNER_USERNAME]?.profile?.uid;
   let acc = economyEngine.store.accountsByUid[uid];
-  if (acc) return acc;
+  if (acc) {
+    const verifiedOwner =
+      Boolean(acc.isOwner) ||
+      Boolean(
+        emailVerified &&
+          email === OWNER_EMAIL &&
+          (acc.usernameLower === OWNER_USERNAME || (ownerProfileUid && ownerProfileUid === uid))
+      );
+    ensureAccountMinorUnits(acc, verifiedOwner);
+    return acc;
+  }
 
   const userDoc = await fetchFirestoreUserFields(uid, idToken);
-  const usernameRaw = String(clientProfile.username || userDoc?.usernameLower || uid.slice(0, 12)).trim();
+  const usernameRaw = String(clientProfile.username || userDoc?.usernameLower || (ownerProfileUid === uid ? OWNER_USERNAME : uid.slice(0, 12))).trim();
   const usernameLower = usernameRaw.toLowerCase();
   const isOwner =
     emailVerified &&
     email === OWNER_EMAIL &&
-    (userDoc?.usernameLower === OWNER_USERNAME || usernameLower === OWNER_USERNAME);
+    (userDoc?.usernameLower === OWNER_USERNAME ||
+      usernameLower === OWNER_USERNAME ||
+      (ownerProfileUid && ownerProfileUid === uid));
 
   const legacyCitizen = citizensDB[usernameLower]?.profile;
   const acctNum =

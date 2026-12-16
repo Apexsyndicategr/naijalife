@@ -909,7 +909,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   };
 
   const getAuthBearerHeaders = async (): Promise<Record<string, string>> => {
-    const token = await auth.currentUser?.getIdToken(true);
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
     return {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),

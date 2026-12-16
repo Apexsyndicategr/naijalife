@@ -267,7 +267,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           ...(payCurrency === 'CAD' ? { tuitionCAD: raw } : { tuitionNGN: raw }),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         onShowToast(data.error || 'Could not update tuition.');
         return;
@@ -275,6 +275,8 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
       await fetchSchoolState();
       onShowToast('Tuition schedule updated.');
       triggerSound?.('stamp');
+    } catch {
+      onShowToast('Network error updating tuition.');
     } finally {
       setBusyKey(null);
     }
@@ -295,7 +297,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         onShowToast(data.error || 'Upgrade failed.');
         triggerSound?.('alert');
@@ -305,6 +307,8 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
       await fetchSchoolState();
       onShowToast(`Campus upgraded to Tier ${data.school.facilityLevel}!`);
       triggerSound?.('coin');
+    } catch {
+      onShowToast('Network error upgrading campus.');
     } finally {
       setBusyKey(null);
     }
@@ -325,13 +329,15 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           admissionNote: admissionNoteInput,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         onShowToast(data.error || 'Failed updating rules.');
         return;
       }
       await fetchSchoolState();
       onShowToast('Admission criteria updated.');
+    } catch {
+      onShowToast('Network error updating admission criteria.');
     } finally {
       setBusyKey(null);
     }
@@ -373,15 +379,22 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
   };
 
   const handleReadLesson = async (schoolId: string, courseId: string, lessonIndex: number) => {
-    const token = await getToken();
-    const res = await fetch('/api/schools/lesson', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ schoolId, courseId, lessonIndex }),
-    });
-    if (res.ok) {
-      await fetchSchoolState();
-      onShowToast(`Lesson ${lessonIndex + 1} completed!`);
+    try {
+      const token = await getToken();
+      const res = await fetch('/api/schools/lesson', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ schoolId, courseId, lessonIndex }),
+      });
+      if (res.ok) {
+        await fetchSchoolState();
+        onShowToast(`Lesson ${lessonIndex + 1} completed!`);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        onShowToast(data.error || 'Could not record lesson completion.');
+      }
+    } catch {
+      onShowToast('Network error saving lesson progress.');
     }
   };
 
@@ -405,7 +418,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           answers,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         onShowToast(data.error || 'Submission failed.');
         return;
@@ -421,6 +434,8 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
         onShowToast(`Scored ${data.score}%. Need 60%+ to graduate — review lessons & retry!`);
         triggerSound?.('alert');
       }
+    } catch {
+      onShowToast('Network error submitting exam.');
     } finally {
       setBusyKey(null);
     }

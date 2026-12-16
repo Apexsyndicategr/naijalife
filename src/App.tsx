@@ -970,12 +970,18 @@ const MINOR_DIGITS_RE = /^-?\d+$/;
 
 function isStrictOwnerProfile(profile?: UserProfile | null): boolean {
   if (!profile) return false;
+  const authEmail =
+    profile.email ||
+    profile.gmail ||
+    (auth.currentUser && auth.currentUser.uid === profile.uid && auth.currentUser.emailVerified
+      ? auth.currentUser.email || ''
+      : '');
   return Boolean(
     profile.isOwner === true &&
       profile.role === 'owner' &&
       profile.isVerified === true &&
       isStrictOwnerIdentity({
-        email: profile.email || profile.gmail,
+        email: authEmail,
         emailVerified: profile.isVerified,
         username: profile.username,
       })
@@ -988,22 +994,24 @@ function isStrictOwnerProfile(profile?: UserProfile | null): boolean {
  */
 function ensureProfileWithMinorUnits(profile: UserProfile): UserProfile {
   const isOwner = isStrictOwnerProfile(profile);
-  const hasNgnKobo = typeof profile.ngnKobo === 'string' && MINOR_DIGITS_RE.test(profile.ngnKobo.trim());
-  const hasCadCents = typeof profile.cadCents === 'string' && MINOR_DIGITS_RE.test(profile.cadCents.trim());
+  const rawNgn = typeof profile.ngnKobo === 'string' && MINOR_DIGITS_RE.test(profile.ngnKobo.trim()) ? profile.ngnKobo.trim() : null;
+  const rawCad = typeof profile.cadCents === 'string' && MINOR_DIGITS_RE.test(profile.cadCents.trim()) ? profile.cadCents.trim() : null;
   const hasSavNgn = typeof profile.savingsNgnKobo === 'string' && MINOR_DIGITS_RE.test(profile.savingsNgnKobo.trim());
   const hasSavCad = typeof profile.savingsCadCents === 'string' && MINOR_DIGITS_RE.test(profile.savingsCadCents.trim());
 
-  const ngnKobo = hasNgnKobo
-    ? profile.ngnKobo!.trim()
-    : isOwner
-    ? OWNER_INITIAL_NGN_KOBO
-    : majorToMinor((profile.cashNaira || 0) + (profile.bankNaira || 0)).toString();
+  const ngnKobo =
+    rawNgn !== null && (!isOwner || BigInt(rawNgn) > 0n)
+      ? rawNgn
+      : isOwner
+      ? OWNER_INITIAL_NGN_KOBO
+      : majorToMinor((profile.cashNaira || 0) + (profile.bankNaira || 0)).toString();
 
-  const cadCents = hasCadCents
-    ? profile.cadCents!.trim()
-    : isOwner
-    ? OWNER_INITIAL_CAD_CENTS
-    : majorToMinor(profile.bankCAD || 0).toString();
+  const cadCents =
+    rawCad !== null && (!isOwner || BigInt(rawCad) > 0n)
+      ? rawCad
+      : isOwner
+      ? OWNER_INITIAL_CAD_CENTS
+      : majorToMinor(profile.bankCAD || 0).toString();
 
   const savingsNgnKobo = hasSavNgn
     ? profile.savingsNgnKobo!.trim()
@@ -4229,7 +4237,7 @@ export default function App() {
             setPendingGoogleCompletionEmail(null);
             setPendingVerificationEmail(null);
             setAuthEntryMode(null);
-            setHasEnteredWorld(true);
+            setHasEnteredWorld(false);
             applyAuthenticatedSession(profile, spawnState, cloudSave);
           }}
           triggerSound={(t: any) => triggerSound(t === 'success' ? 'coin' : t)}
