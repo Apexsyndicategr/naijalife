@@ -17,6 +17,12 @@ import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { parseMinorString, minorToMajorNumber } from '../utils/bigMoney';
 import { getAuthBearerHeaders } from '../services/economyService';
+import {
+  safeFetchApiJson,
+  staticCreateBusiness,
+  staticGetBusinessesState,
+  staticManageBusiness,
+} from '../utils/staticApiFallback';
 
 export interface BusinessAppProps {
   userProfile?: UserProfile;
@@ -105,9 +111,10 @@ export const BusinessApp: React.FC<BusinessAppProps> = ({
   const loadBusinesses = useCallback(async () => {
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/business/state', { headers });
-      const data = await resp.json();
-      if (resp.ok && data.success) {
+      const res = await safeFetchApiJson<any>('/api/business/state', { headers });
+      const data = res.apiAvailable ? res.data : staticGetBusinessesState(userProfile);
+
+      if (data?.success) {
         setBusinesses(data.businesses || []);
         if (data.watSettlements && data.watSettlements.length > 0 && userProfile && onUpdateProfile && data.account) {
           onUpdateProfile({
@@ -122,6 +129,9 @@ export const BusinessApp: React.FC<BusinessAppProps> = ({
           onShowToast?.(`Settled ${data.watSettlements.length} missed 8:30 PM WAT business payout(s)!`);
         }
       }
+    } catch {
+      const fallback = staticGetBusinessesState(userProfile);
+      setBusinesses(fallback.businesses || []);
     } finally {
       setLoading(false);
     }
@@ -140,12 +150,13 @@ export const BusinessApp: React.FC<BusinessAppProps> = ({
   ) => {
     setBusyId(`launch_${idx}`);
     try {
+      const bizName = (customNames[idx] || '').trim() || item.name;
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/business/create', {
+      const res = await safeFetchApiJson<any>('/api/business/create', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          name: (customNames[idx] || '').trim() || item.name,
+          name: bizName,
           typeId: item.typeId,
           typeName: item.category,
           country,
@@ -155,9 +166,19 @@ export const BusinessApp: React.FC<BusinessAppProps> = ({
           requestId: `biz_create_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Could not launch business.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticCreateBusiness(userProfile, {
+            name: bizName,
+            typeId: item.typeId,
+            typeName: item.category,
+            country,
+            startupCost: item.cost,
+            dailyRevenue: item.gross,
+            dailyExpenses: item.expense,
+          });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not launch business.');
         triggerSound?.('alert');
         return;
       }
@@ -185,19 +206,22 @@ export const BusinessApp: React.FC<BusinessAppProps> = ({
     setBusyId(`${businessId}_${action}`);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/business/action', {
+      const upgradeName = action === 'upgrade' ? 'Automation & Capacity Expansion' : undefined;
+      const res = await safeFetchApiJson<any>('/api/business/action', {
         method: 'POST',
         headers,
         body: JSON.stringify({
           businessId,
           action,
-          upgradeName: action === 'upgrade' ? 'Automation & Capacity Expansion' : undefined,
+          upgradeName,
           requestId: `biz_act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Action failed.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticManageBusiness(userProfile, { businessId, action, upgradeName });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Action failed.');
         triggerSound?.('alert');
         return;
       }

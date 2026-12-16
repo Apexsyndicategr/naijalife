@@ -9,6 +9,12 @@ import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { getAuthBearerHeaders } from '../services/economyService';
 import { getStateLocations } from '../data/multiStateLocations';
+import {
+  safeFetchApiJson,
+  staticBookRide,
+  staticGetRidesState,
+  staticUpdateRideStatus,
+} from '../utils/staticApiFallback';
 
 export interface NaijaRideAppProps {
   userProfile?: UserProfile;
@@ -168,16 +174,19 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
   const loadRides = useCallback(async () => {
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/rides/state', { headers });
-      const data = await resp.json();
-      if (resp.ok && data.success) {
+      const res = await safeFetchApiJson<any>('/api/rides/state', { headers });
+      const data = res.apiAvailable ? res.data : staticGetRidesState(userProfile);
+      if (data?.success) {
         if (Array.isArray(data.companies) && data.companies.length > 0) {
           setCompanies(data.companies);
         }
         setRides(Array.isArray(data.history) ? data.history : []);
       }
-    } catch {}
-  }, []);
+    } catch {
+      const fallback = staticGetRidesState(userProfile);
+      setRides(fallback.history || []);
+    }
+  }, [userProfile]);
 
   useEffect(() => {
     loadRides();
@@ -195,11 +204,14 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
           ? 'IN_TRANSIT'
           : 'COMPLETED';
       const headers = await getAuthBearerHeaders();
-      await fetch('/api/rides/status', {
+      const res = await safeFetchApiJson<any>('/api/rides/status', {
         method: 'POST',
         headers,
         body: JSON.stringify({ rideId: activeRide.id, status: nextStatus }),
       });
+      if (!res.apiAvailable) {
+        staticUpdateRideStatus(userProfile, activeRide.id, nextStatus);
+      }
       if (nextStatus === 'COMPLETED') {
         onShowToast?.(`Arrived at ${activeRide.destination}!`);
         triggerSound?.('success');
@@ -207,7 +219,7 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
       loadRides();
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [activeRide, loadRides, onShowToast, triggerSound]);
+  }, [activeRide, loadRides, onShowToast, triggerSound, userProfile]);
 
   const selectedDestObj = destinationOptions.find((s) => s.name === destination);
   const distanceKm = selectedDestObj?.km ?? 8;
@@ -233,7 +245,8 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/rides/book', {
+      const rideCountry: 'nigeria' | 'canada' = isCanada ? 'canada' : 'nigeria';
+      const res = await safeFetchApiJson<any>('/api/rides/book', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -243,13 +256,22 @@ export const NaijaRideApp: React.FC<NaijaRideAppProps> = ({
           distanceKm,
           trafficMultiplier: safeTrafficMult,
           trafficLabel,
-          country: isCanada ? 'canada' : 'nigeria',
+          country: rideCountry,
           requestId: `ride_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Ride booking failed.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticBookRide(userProfile, {
+            companyId: provider.id,
+            pickup: lockedPickup,
+            destination,
+            distanceKm,
+            trafficMultiplier: safeTrafficMult,
+            country: rideCountry,
+          });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Ride booking failed.');
         triggerSound?.('alert');
         return;
       }

@@ -14,6 +14,19 @@ import {
 import { auth } from '../firebase';
 import { UserProfile, VehicleAsset } from '../types/game';
 import { formatNaira, formatCadFromCents } from '../utils/formatNaira';
+import {
+  SHARED_DEALERSHIP_TIERS,
+  SHARED_WHOLESALE_CATALOG,
+} from '../data/sharedEcosystemCatalogs';
+import {
+  safeFetchApiJson,
+  staticBuyPublicVehicle,
+  staticBuyWholesaleVehicle,
+  staticEstablishDealership,
+  staticGetDealershipsState,
+  staticUpdateDealerListing,
+  staticUpgradeDealership,
+} from '../utils/staticApiFallback';
 
 interface MyDealershipPhoneAppProps {
   userProfile: UserProfile | null;
@@ -44,8 +57,8 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [payCurrency, setPayCurrency] = useState<'NGN' | 'CAD'>(defaultCurrency);
 
-  const [tiers, setTiers] = useState<any[]>([]);
-  const [wholesaleCatalog, setWholesaleCatalog] = useState<any[]>([]);
+  const [tiers, setTiers] = useState<any[]>(SHARED_DEALERSHIP_TIERS);
+  const [wholesaleCatalog, setWholesaleCatalog] = useState<any[]>(SHARED_WHOLESALE_CATALOG);
   const [dealerships, setDealerships] = useState<any[]>([]);
 
   // Market filter
@@ -92,21 +105,32 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
   const fetchState = useCallback(async () => {
     try {
       const token = await getToken();
-      const res = await fetch('/api/dealerships/state', {
+      const res = await safeFetchApiJson('/api/dealerships/state', {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setTiers(data.tiers || []);
-        setWholesaleCatalog(data.wholesaleCatalog || []);
-        setDealerships(data.dealerships || []);
-        const mine = (data.dealerships || []).filter((d: any) => d.ownerUid === userProfile?.uid);
+      if (res.apiAvailable && res.ok && res.data?.success) {
+        setTiers(res.data.tiers || SHARED_DEALERSHIP_TIERS);
+        setWholesaleCatalog(res.data.wholesaleCatalog || SHARED_WHOLESALE_CATALOG);
+        setDealerships(res.data.dealerships || []);
+        const mine = (res.data.dealerships || []).filter((d: any) => d.ownerUid === userProfile?.uid);
         if (mine.length > 0 && !selectedDealerId) {
           setSelectedDealerId(mine[0].id);
         }
+        return;
+      }
+      const fb = staticGetDealershipsState();
+      setTiers(fb.tiers);
+      setWholesaleCatalog(fb.wholesaleCatalog);
+      setDealerships(fb.dealerships);
+      const mine = fb.dealerships.filter((d: any) => d.ownerUid === (userProfile?.uid || 'guest'));
+      if (mine.length > 0 && !selectedDealerId) {
+        setSelectedDealerId(mine[0].id);
       }
     } catch {
-      // retry silently
+      const fb = staticGetDealershipsState();
+      setTiers(fb.tiers);
+      setWholesaleCatalog(fb.wholesaleCatalog);
+      setDealerships(fb.dealerships);
     } finally {
       setLoading(false);
     }
@@ -118,7 +142,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     return () => clearInterval(poll);
   }, [fetchState]);
 
-  const myDealerships = dealerships.filter((d) => d.ownerUid === userProfile?.uid);
+  const myDealerships = dealerships.filter((d) => d.ownerUid === (userProfile?.uid || 'guest'));
   const activeDealer = myDealerships.find((d) => d.id === selectedDealerId) || myDealerships[0] || null;
   const selectedTierSpec = tiers.find((t) => t.id === newTierId) || tiers[0];
 
@@ -132,7 +156,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     setBusyKey('establish');
     try {
       const token = await getToken();
-      const res = await fetch('/api/dealerships/establish', {
+      const res = await safeFetchApiJson('/api/dealerships/establish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -148,11 +172,29 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Could not establish dealership.');
-        triggerSound?.('alert');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok || !data?.success) {
+          onShowToast(data?.error || 'Could not establish dealership.');
+          triggerSound?.('alert');
+          return;
+        }
+      } else {
+        data = staticEstablishDealership(userProfile, {
+          name: newName.trim(),
+          tagline: newTagline,
+          tierId: newTierId,
+          brandColor: newColor,
+          stateId: currentStateId,
+          x: newX,
+          y: newY,
+          currency: payCurrency,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Could not establish dealership.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       syncWalletAndDocs(data.account, data.licenseDocument);
       setNewName('');
@@ -172,7 +214,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     setBusyKey('wholesale');
     try {
       const token = await getToken();
-      const res = await fetch('/api/dealerships/wholesale-buy', {
+      const res = await safeFetchApiJson('/api/dealerships/wholesale-buy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -184,11 +226,25 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Wholesale purchase failed.');
-        triggerSound?.('alert');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok || !data?.success) {
+          onShowToast(data?.error || 'Wholesale purchase failed.');
+          triggerSound?.('alert');
+          return;
+        }
+      } else {
+        data = staticBuyWholesaleVehicle(userProfile, {
+          dealershipId: activeDealer.id,
+          catalogId: wholesaleCatalogId,
+          color: wholesaleColor,
+          currency: payCurrency,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Wholesale purchase failed.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       syncWalletAndDocs(data.account);
       await fetchState();
@@ -211,7 +267,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     setBusyKey(`edit_${vehicleId}`);
     try {
       const token = await getToken();
-      const res = await fetch('/api/dealerships/listing/update', {
+      const res = await safeFetchApiJson('/api/dealerships/listing/update', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -220,10 +276,17 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           ...(payCurrency === 'CAD' ? { sellingCAD: price } : { sellingNGN: price }),
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onShowToast(data.error || 'Could not update vehicle price.');
-        return;
+      if (res.apiAvailable) {
+        if (!res.ok) {
+          onShowToast(res.data?.error || 'Could not update vehicle price.');
+          return;
+        }
+      } else {
+        staticUpdateDealerListing({
+          dealershipId: activeDealer.id,
+          vehicleId,
+          ...(payCurrency === 'CAD' ? { sellingCAD: price } : { sellingNGN: price }),
+        });
       }
       await fetchState();
       onShowToast('Showroom sticker price updated.');
@@ -240,7 +303,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     setBusyKey('upgrade');
     try {
       const token = await getToken();
-      const res = await fetch('/api/dealerships/upgrade', {
+      const res = await safeFetchApiJson('/api/dealerships/upgrade', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -250,11 +313,23 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onShowToast(data.error || 'Upgrade failed.');
-        triggerSound?.('alert');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok) {
+          onShowToast(data?.error || 'Upgrade failed.');
+          triggerSound?.('alert');
+          return;
+        }
+      } else {
+        data = staticUpgradeDealership(userProfile, {
+          dealershipId: activeDealer.id,
+          currency: payCurrency,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Upgrade failed.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       syncWalletAndDocs(data.account);
       await fetchState();
@@ -272,7 +347,7 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
     setBusyKey(`buy_${vehicleId}`);
     try {
       const token = await getToken();
-      const res = await fetch('/api/dealerships/buy-vehicle', {
+      const res = await safeFetchApiJson('/api/dealerships/buy-vehicle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -283,12 +358,25 @@ export const MyDealershipPhoneApp: React.FC<MyDealershipPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Vehicle purchase failed.');
-        triggerSound?.('alert');
-        await fetchState();
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok || !data?.success) {
+          onShowToast(data?.error || 'Vehicle purchase failed.');
+          triggerSound?.('alert');
+          await fetchState();
+          return;
+        }
+      } else {
+        data = staticBuyPublicVehicle(userProfile, {
+          dealershipId,
+          vehicleId,
+          currency: payCurrency,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Vehicle purchase failed.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       if (onVehiclePurchased && data.buyerVehicleAsset) {
         onVehiclePurchased(data.buyerVehicleAsset, data.account);

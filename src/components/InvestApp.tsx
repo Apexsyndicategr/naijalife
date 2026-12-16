@@ -23,6 +23,11 @@ import {
   ACADEMY_LESSONS,
   buildFallbackMarketSnapshot,
 } from '../data/simMarketCatalog';
+import {
+  safeFetchApiJson,
+  staticExecuteInvestTrade,
+  staticGetInvestSnapshot,
+} from '../utils/staticApiFallback';
 
 export interface InvestAppProps {
   userProfile?: UserProfile;
@@ -210,9 +215,9 @@ export const InvestApp: React.FC<InvestAppProps> = ({
   const loadMarket = useCallback(async () => {
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/invest/snapshot', { headers });
-      const data = await resp.json();
-      if (resp.ok && data.success) {
+      const res = await safeFetchApiJson<any>('/api/invest/snapshot', { headers });
+      const data = res.apiAvailable ? res.data : staticGetInvestSnapshot(userProfile);
+      if (data?.success) {
         if (Array.isArray(data.quotes) && data.quotes.length > 0) {
           setAssets(data.quotes);
         }
@@ -220,11 +225,14 @@ export const InvestApp: React.FC<InvestAppProps> = ({
         setOrders(Array.isArray(data.orders) ? data.orders : []);
       }
     } catch {
-      // Keep fallback market catalog intact offline
+      const snap = staticGetInvestSnapshot(userProfile);
+      setAssets(snap.quotes);
+      setHoldings(snap.holdings);
+      setOrders(snap.orders);
     } finally {
       setSyncing(false);
     }
-  }, []);
+  }, [userProfile]);
 
   useEffect(() => {
     loadMarket();
@@ -273,7 +281,7 @@ export const InvestApp: React.FC<InvestAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/invest/trade', {
+      const res = await safeFetchApiJson<any>('/api/invest/trade', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -283,9 +291,15 @@ export const InvestApp: React.FC<InvestAppProps> = ({
           requestId: `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Simulated order rejected.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticExecuteInvestTrade(userProfile, {
+            symbol: selectedAsset.symbol,
+            side: orderSide,
+            quantity: qtyInput,
+          });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Simulated order rejected.');
         triggerSound?.('alert');
         return;
       }

@@ -8,6 +8,14 @@ import { Landmark, CheckCircle2, Trophy, RefreshCw, Megaphone, Vote, Award, Shie
 import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { getAuthBearerHeaders } from '../services/economyService';
+import {
+  safeFetchApiJson,
+  staticGetGovElections,
+  staticGovAnnounce,
+  staticGovConclude,
+  staticGovDeclare,
+  staticGovVote,
+} from '../utils/staticApiFallback';
 
 export interface GovernmentAppProps {
   userProfile?: UserProfile;
@@ -162,9 +170,16 @@ export const GovernmentApp: React.FC<GovernmentAppProps> = ({
     if (!quiet) setSyncing(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/gov/elections', { headers });
-      const data = await resp.json();
-      if (!resp.ok || !data.success) {
+      const res = await safeFetchApiJson<any>('/api/gov/elections', { headers });
+      if (!res.apiAvailable) {
+        const local = staticGetGovElections(buildFallbackElections());
+        if (Array.isArray(local.elections) && local.elections.length > 0) {
+          setElections(local.elections);
+        }
+        return;
+      }
+      const data = res.data;
+      if (!res.ok || !data?.success) {
         return;
       }
       if (Array.isArray(data.nigeriaJurisdictions) && data.nigeriaJurisdictions.length > 0) {
@@ -177,7 +192,10 @@ export const GovernmentApp: React.FC<GovernmentAppProps> = ({
         setElections(data.elections);
       }
     } catch {
-      // Keep bundled electoral roll available cleanly
+      const local = staticGetGovElections(buildFallbackElections());
+      if (Array.isArray(local.elections) && local.elections.length > 0) {
+        setElections(local.elections);
+      }
     } finally {
       if (!quiet) setSyncing(false);
     }
@@ -292,20 +310,23 @@ export const GovernmentApp: React.FC<GovernmentAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/gov/declare', {
+      const payload = {
+        country,
+        jurisdiction: selectedJurisdiction,
+        party: partyInput.trim() || 'Independent Coalition',
+        manifesto: manifestoInput.trim(),
+      };
+      const res = await safeFetchApiJson<any>('/api/gov/declare', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          country,
-          jurisdiction: selectedJurisdiction,
-          party: partyInput.trim() || 'Independent Coalition',
-          manifesto: manifestoInput.trim(),
+          ...payload,
           requestId: `gov_declare_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok || !data.success) {
-        onShowToast?.(data.error || 'Could not file candidacy.');
+      const data = res.apiAvailable ? res.data : staticGovDeclare(userProfile, elections, payload);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not file candidacy.');
         triggerSound?.('alert');
         return;
       }
@@ -328,14 +349,16 @@ export const GovernmentApp: React.FC<GovernmentAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/gov/vote', {
+      const res = await safeFetchApiJson<any>('/api/gov/vote', {
         method: 'POST',
         headers,
         body: JSON.stringify({ electionId: matchedElection.id, candidateId }),
       });
-      const data = await resp.json();
-      if (!resp.ok || !data.success) {
-        onShowToast?.(data.error || 'Vote rejected.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticGovVote(userProfile, matchedElection.id, candidateId, elections);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Vote rejected.');
         triggerSound?.('alert');
         return;
       }
@@ -358,14 +381,16 @@ export const GovernmentApp: React.FC<GovernmentAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/gov/announce', {
+      const res = await safeFetchApiJson<any>('/api/gov/announce', {
         method: 'POST',
         headers,
         body: JSON.stringify({ electionId: matchedElection.id, text: campaignMsgInput.trim() }),
       });
-      const data = await resp.json();
-      if (!resp.ok || !data.success) {
-        onShowToast?.(data.error || 'Could not post announcement.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticGovAnnounce(userProfile, matchedElection.id, campaignMsgInput.trim(), elections);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not post announcement.');
         triggerSound?.('alert');
         return;
       }
@@ -385,14 +410,14 @@ export const GovernmentApp: React.FC<GovernmentAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/gov/conclude', {
+      const res = await safeFetchApiJson<any>('/api/gov/conclude', {
         method: 'POST',
         headers,
         body: JSON.stringify({ electionId: matchedElection.id }),
       });
-      const data = await resp.json();
-      if (!resp.ok || !data.success) {
-        onShowToast?.(data.error || 'Could not conclude election.');
+      const data = res.apiAvailable ? res.data : staticGovConclude(matchedElection.id, elections);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not conclude election.');
         triggerSound?.('alert');
         return;
       }

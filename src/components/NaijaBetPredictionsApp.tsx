@@ -7,6 +7,11 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Trophy, Clock, Award, RefreshCw, CheckCircle2, Shield, Calendar } from 'lucide-react';
 import { UserProfile } from '../types/game';
 import { getAuthBearerHeaders } from '../services/economyService';
+import {
+  safeFetchApiJson,
+  staticGetPredictions,
+  staticSubmitPrediction,
+} from '../utils/staticApiFallback';
 
 export interface NaijaBetPredictionsAppProps {
   userProfile?: UserProfile;
@@ -100,9 +105,22 @@ export const NaijaBetPredictionsApp: React.FC<NaijaBetPredictionsAppProps> = ({
   const loadPredictions = useCallback(async () => {
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/predictions/state', { headers });
-      const data = await resp.json();
-      if (resp.ok && data.success) {
+      const res = await safeFetchApiJson<any>('/api/predictions/state', { headers });
+      if (!res.apiAvailable) {
+        const localPreds = staticGetPredictions(userProfile);
+        setPredictions(localPreds);
+        const uname = userProfile?.username || 'you';
+        const myPts = localPreds.reduce((s, p) => s + Number(p.pointsAwarded || 0), 0);
+        setLeaderboard([
+          { username: 'tunde_lekki', points: 45, correct: 4 },
+          { username: 'kofi_toronto', points: 35, correct: 3 },
+          { username: 'ada_abuja', points: 25, correct: 2 },
+          { username: uname, points: myPts, correct: localPreds.filter((p) => (p.pointsAwarded || 0) > 0).length },
+        ].sort((a, b) => b.points - a.points));
+        return;
+      }
+      const data = res.data;
+      if (res.ok && data?.success) {
         if (Array.isArray(data.fixtures) && data.fixtures.length > 0) {
           setFixtures(data.fixtures);
         }
@@ -116,11 +134,12 @@ export const NaijaBetPredictionsApp: React.FC<NaijaBetPredictionsAppProps> = ({
         setLeaderboard(data.leaderboard || []);
       }
     } catch {
-      // keep fallback fixtures active offline
+      const localPreds = staticGetPredictions(userProfile);
+      setPredictions(localPreds);
     } finally {
       setSyncing(false);
     }
-  }, [storageKey]);
+  }, [storageKey, userProfile]);
 
   useEffect(() => {
     loadPredictions();
@@ -132,16 +151,24 @@ export const NaijaBetPredictionsApp: React.FC<NaijaBetPredictionsAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/predictions/submit', {
+      const res = await safeFetchApiJson<any>('/api/predictions/submit', {
         method: 'POST',
         headers,
         body: JSON.stringify({ fixtureId, pick }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Could not lock prediction.');
+      const data = res.apiAvailable ? res.data : staticSubmitPrediction(userProfile, { fixtureId, pick });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not lock prediction.');
         triggerSound?.('alert');
         return;
+      }
+      if (!res.apiAvailable && Array.isArray(data.predictions)) {
+        setPredictions(data.predictions);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(data.predictions));
+        } catch {
+          // ignore
+        }
       }
       onShowToast?.(`Free virtual prediction saved (${pick.replace('_', ' ')})! Settles at 8:00 PM WAT.`);
       triggerSound?.('success');

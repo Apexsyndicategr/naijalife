@@ -664,7 +664,7 @@ export async function registerCitizenAccount(params: {
     throw new Error(`Username "${OWNER_USERNAME}" is reserved exclusively for the verified Apex Syndicate Owner.`);
   }
 
-  // Backend pre-validation (enforces identical validation rules on server)
+  // Backend pre-validation (enforces identical validation rules on server when Express is running)
   try {
     const valRes = await fetch('/api/auth/validate-registration', {
       method: 'POST',
@@ -676,12 +676,25 @@ export async function registerCitizenAccount(params: {
         password: params.password,
       }),
     });
-    if (!valRes.ok) {
-      const errBody = await valRes.json().catch(() => ({}));
+    const rawText = await valRes.text();
+    const isJson = !rawText.trim().startsWith('<');
+    if (!valRes.ok && isJson) {
+      const errBody = (() => {
+        try {
+          return JSON.parse(rawText);
+        } catch {
+          return {};
+        }
+      })();
       if (errBody?.error) throw new Error(errBody.error);
     }
   } catch (err) {
-    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+    if (
+      err instanceof Error &&
+      !err.message.includes('Failed to fetch') &&
+      !err.message.includes('Load failed') &&
+      !err.message.includes('NetworkError')
+    ) {
       throw err;
     }
   }

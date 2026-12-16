@@ -19,6 +19,17 @@ import {
 } from 'lucide-react';
 import { UserProfile } from '../types/game';
 import { getAuthBearerHeaders } from '../services/economyService';
+import {
+  safeFetchApiJson,
+  staticCreateFamily,
+  staticCreateFamilyEvent,
+  staticGetFamilyState,
+  staticInviteFamily,
+  staticLeaveFamily,
+  staticRespondFamilyInvite,
+  staticRsvpFamilyEvent,
+  staticUpdateFamilyRole,
+} from '../utils/staticApiFallback';
 
 export interface FamilyAppProps {
   userProfile?: UserProfile;
@@ -90,24 +101,30 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
   const [eventType, setEventType] = useState<'dinner' | 'road_trip' | 'celebration' | 'house_chore' | 'game_night'>('dinner');
   const [busy, setBusy] = useState(false);
 
+  const actorUsername = myUsername || 'citizen';
+
   const loadFamily = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch(`/api/family/state?username=${encodeURIComponent(myUsername)}`, { headers });
-      const data = await resp.json();
-      if (resp.ok && data.success) {
+      const res = await safeFetchApiJson<any>(`/api/family/state?username=${encodeURIComponent(actorUsername)}`, { headers });
+      const data = res.apiAvailable ? res.data : staticGetFamilyState(actorUsername);
+      if (data?.success) {
         setFamily(data.family || null);
         setIncomingInvites(Array.isArray(data.incomingInvites) ? data.incomingInvites : []);
         setOutgoingInvites(Array.isArray(data.outgoingInvites) ? data.outgoingInvites : []);
         setCitizens(Array.isArray(data.citizens) ? data.citizens : []);
       }
     } catch {
-      // silent retry
+      const fallback = staticGetFamilyState(actorUsername);
+      setFamily(fallback.family || null);
+      setIncomingInvites(fallback.incomingInvites || []);
+      setOutgoingInvites(fallback.outgoingInvites || []);
+      setCitizens(fallback.citizens || []);
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [myUsername]);
+  }, [actorUsername]);
 
   useEffect(() => {
     loadFamily(false);
@@ -121,7 +138,7 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/family/create', {
+      const res = await safeFetchApiJson<any>('/api/family/create', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -129,9 +146,14 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
           motto: newFamMotto.trim(),
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Could not create family.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticCreateFamily(actorUsername, {
+            familyName: newFamName.trim(),
+            motto: newFamMotto.trim(),
+          });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not create family.');
         triggerSound?.('alert');
         return;
       }
@@ -155,25 +177,26 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/family/invite', {
+      const payload = {
+        toUsername: clean,
+        proposedRole: inviteType === 'marriage' ? 'Spouse' : inviteRole,
+        isMarriageProposal: inviteType === 'marriage',
+      };
+      const res = await safeFetchApiJson<any>('/api/family/invite', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          toUsername: clean,
-          proposedRole: inviteType === 'marriage' ? 'Spouse' : inviteRole,
-          isMarriageProposal: inviteType === 'marriage',
-        }),
+        body: JSON.stringify(payload),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Invitation failed.');
+      const data = res.apiAvailable ? res.data : staticInviteFamily(actorUsername, payload);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Invitation failed.');
         triggerSound?.('alert');
         return;
       }
       setInviteTarget('');
       onShowToast?.(
         inviteType === 'marriage'
-          ? `Sent marriage proposal to @${clean}. Waiting for consent.`
+          ? `Sent marriage proposal to @${clean}.`
           : `Sent family invite to @${clean}!`
       );
       triggerSound?.('coin');
@@ -187,14 +210,14 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/family/respond', {
+      const res = await safeFetchApiJson<any>('/api/family/respond', {
         method: 'POST',
         headers,
         body: JSON.stringify({ inviteId, accept }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Failed to respond.');
+      const data = res.apiAvailable ? res.data : staticRespondFamilyInvite(actorUsername, { inviteId, accept });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Failed to respond.');
         return;
       }
       onShowToast?.(accept ? 'Joined family!' : 'Invitation declined.');
@@ -209,12 +232,13 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/family/role', {
+      const res = await safeFetchApiJson<any>('/api/family/role', {
         method: 'POST',
         headers,
         body: JSON.stringify({ targetUsername, role }),
       });
-      if (resp.ok) {
+      const ok = res.apiAvailable ? res.ok : staticUpdateFamilyRole(actorUsername, { targetUsername, role }).success;
+      if (ok) {
         onShowToast?.(`Updated @${targetUsername} to ${role}`);
         loadFamily(true);
       }
@@ -231,23 +255,24 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/family/event', {
+      const payload = {
+        title: eventTitle.trim(),
+        activityType: eventType,
+        scheduledDateTime: eventDate || new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      };
+      const res = await safeFetchApiJson<any>('/api/family/event', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          title: eventTitle.trim(),
-          activityType: eventType,
-          scheduledDateTime: eventDate || new Date(Date.now() + 86400000).toISOString().slice(0, 10),
-        }),
+        body: JSON.stringify(payload),
       });
-      const data = await resp.json();
-      if (resp.ok && data.success) {
+      const data = res.apiAvailable ? res.data : staticCreateFamilyEvent(actorUsername, payload);
+      if ((!res.apiAvailable || res.ok) && data?.success) {
         setEventTitle('');
         onShowToast?.('Family event scheduled!');
         triggerSound?.('success');
         loadFamily(true);
       } else {
-        onShowToast?.(data.error || 'Could not schedule event.');
+        onShowToast?.(data?.error || 'Could not schedule event.');
       }
     } finally {
       setBusy(false);
@@ -256,12 +281,13 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
 
   const handleRsvp = async (eventId: string, status: 'going' | 'maybe' | 'declined') => {
     const headers = await getAuthBearerHeaders();
-    const resp = await fetch('/api/family/rsvp', {
+    const res = await safeFetchApiJson<any>('/api/family/rsvp', {
       method: 'POST',
       headers,
       body: JSON.stringify({ eventId, status }),
     });
-    if (resp.ok) {
+    const ok = res.apiAvailable ? res.ok : staticRsvpFamilyEvent(actorUsername, { eventId, status }).success;
+    if (ok) {
       onShowToast?.(`RSVP updated: ${status}`);
       loadFamily(true);
     }
@@ -271,8 +297,9 @@ export const FamilyApp: React.FC<FamilyAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/family/leave', { method: 'POST', headers });
-      if (resp.ok) {
+      const res = await safeFetchApiJson<any>('/api/family/leave', { method: 'POST', headers });
+      const ok = res.apiAvailable ? res.ok : staticLeaveFamily(actorUsername).success;
+      if (ok) {
         setFamily(null);
         onShowToast?.('You left the household.');
         loadFamily(true);

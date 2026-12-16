@@ -10,6 +10,7 @@ import {
   SharedWorldStreetEvent,
   StreetProgressionState,
 } from '../types/streetEncounters';
+import { safeFetchApiJson } from '../utils/staticApiFallback';
 
 export function createRequestId(prefix = 'req'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -31,6 +32,7 @@ export async function getAuthBearerHeaders(): Promise<Record<string, string>> {
 
 export interface ServerEconomySyncResult {
   success: boolean;
+  apiAvailable?: boolean;
   restoredToNigeria?: boolean;
   watBizSettlements?: Array<{
     businessId: string;
@@ -77,25 +79,28 @@ export async function syncEconomyAccount(profile: Partial<UserProfile>): Promise
   try {
     const headers = await getAuthBearerHeaders();
     if (!headers.Authorization) {
-      return { success: false, error: 'Offline / unauthenticated session' };
+      return { success: false, apiAvailable: false, error: 'Offline / unauthenticated session' };
     }
-    const resp = await fetch('/api/economy/sync-account', {
+    const res = await safeFetchApiJson<ServerEconomySyncResult>('/api/economy/sync-account', {
       method: 'POST',
       headers,
       body: JSON.stringify({ profile }),
     });
-    const data = await resp.json();
-    if (!resp.ok) {
-      return { success: false, error: data.error || 'Economy sync failed' };
+    if (!res.apiAvailable) {
+      return { success: false, apiAvailable: false, error: 'Static mode — economy synced locally' };
     }
-    return data as ServerEconomySyncResult;
+    if (!res.ok || !res.data) {
+      return { success: false, apiAvailable: true, error: res.data?.error || 'Economy sync failed' };
+    }
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
 export async function lookupBankRecipient(identifier: string): Promise<{
   found: boolean;
+  apiAvailable?: boolean;
   uid?: string;
   username?: string;
   walletAccountNumber?: string;
@@ -104,17 +109,19 @@ export async function lookupBankRecipient(identifier: string): Promise<{
   if (!clean) return { found: false };
   try {
     const headers = await getAuthBearerHeaders();
-    const resp = await fetch(`/api/bank/lookup?identifier=${encodeURIComponent(clean)}`, { headers });
-    if (!resp.ok) return { found: false };
-    const data = await resp.json();
+    const res = await safeFetchApiJson<any>(`/api/bank/lookup?identifier=${encodeURIComponent(clean)}`, { headers });
+    if (!res.apiAvailable || !res.ok || !res.data) {
+      return { found: false, apiAvailable: res.apiAvailable };
+    }
     return {
-      found: Boolean(data?.found),
-      uid: data?.uid,
-      username: data?.username,
-      walletAccountNumber: data?.walletAccountNumber,
+      found: Boolean(res.data?.found),
+      apiAvailable: true,
+      uid: res.data?.uid,
+      username: res.data?.username,
+      walletAccountNumber: res.data?.walletAccountNumber,
     };
   } catch {
-    return { found: false };
+    return { found: false, apiAvailable: false };
   }
 }
 
@@ -127,6 +134,7 @@ export async function executeServerTransfer(params: {
   txId?: string;
 }): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   message?: string;
   referenceNo?: string;
   receipt?: BankReceipt;
@@ -135,8 +143,10 @@ export async function executeServerTransfer(params: {
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    if (!headers.Authorization) return { success: false, error: 'Authentication required to transfer funds.' };
-    const resp = await fetch('/api/bank/transfer', {
+    if (!headers.Authorization) {
+      return { success: false, apiAvailable: false, error: 'Authentication required to transfer funds.' };
+    }
+    const res = await safeFetchApiJson<any>('/api/bank/transfer', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -144,13 +154,15 @@ export async function executeServerTransfer(params: {
         ...params,
       }),
     });
-    const data = await resp.json();
-    if (!resp.ok) {
-      return { success: false, error: data.error || 'Transfer rejected by server.' };
+    if (!res.apiAvailable) {
+      return { success: false, apiAvailable: false, error: 'Server unavailable' };
     }
-    return data;
+    if (!res.ok || !res.data) {
+      return { success: false, apiAvailable: true, error: res.data?.error || 'Transfer rejected by server.' };
+    }
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Transfer network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Transfer network error' };
   }
 }
 
@@ -159,6 +171,7 @@ export async function executeServerFxExchange(params: {
   amount: number | string;
 }): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   converted?: number;
   convertedMinor?: string;
   sourceMinor?: string;
@@ -169,8 +182,8 @@ export async function executeServerFxExchange(params: {
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    if (!headers.Authorization) return { success: false, error: 'Auth required' };
-    const resp = await fetch('/api/economy/fx-exchange', {
+    if (!headers.Authorization) return { success: false, apiAvailable: false, error: 'Auth required' };
+    const res = await safeFetchApiJson<any>('/api/economy/fx-exchange', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -178,11 +191,11 @@ export async function executeServerFxExchange(params: {
         ...params,
       }),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'FX conversion failed' };
-    return data;
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Server unavailable' };
+    if (!res.ok || !res.data) return { success: false, apiAvailable: true, error: res.data?.error || 'FX conversion failed' };
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'FX network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'FX network error' };
   }
 }
 
@@ -192,14 +205,15 @@ export async function executeServerSavings(params: {
   amount: number | string;
 }): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   message?: string;
   account?: any;
   error?: string;
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    if (!headers.Authorization) return { success: false, error: 'Auth required' };
-    const resp = await fetch('/api/economy/savings', {
+    if (!headers.Authorization) return { success: false, apiAvailable: false, error: 'Auth required' };
+    const res = await safeFetchApiJson<any>('/api/economy/savings', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -207,11 +221,11 @@ export async function executeServerSavings(params: {
         ...params,
       }),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'Savings operation failed' };
-    return data;
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Server unavailable' };
+    if (!res.ok || !res.data) return { success: false, apiAvailable: true, error: res.data?.error || 'Savings operation failed' };
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
@@ -222,14 +236,15 @@ export async function executeServerSpend(params: {
   category?: BankReceipt['category'];
 }): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   receipt?: BankReceipt;
   account?: any;
   error?: string;
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    if (!headers.Authorization) return { success: false, error: 'Auth required' };
-    const resp = await fetch('/api/economy/spend', {
+    if (!headers.Authorization) return { success: false, apiAvailable: false, error: 'Auth required' };
+    const res = await safeFetchApiJson<any>('/api/economy/spend', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -237,11 +252,11 @@ export async function executeServerSpend(params: {
         ...params,
       }),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'Purchase rejected' };
-    return data;
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Server unavailable' };
+    if (!res.ok || !res.data) return { success: false, apiAvailable: true, error: res.data?.error || 'Purchase rejected' };
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
@@ -254,14 +269,15 @@ export async function executeServerPurchase(params: {
   unlockKey?: string;
 }): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   receipt?: BankReceipt;
   account?: any;
   error?: string;
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    if (!headers.Authorization) return { success: false, error: 'Auth required' };
-    const resp = await fetch('/api/economy/purchase', {
+    if (!headers.Authorization) return { success: false, apiAvailable: false, error: 'Auth required' };
+    const res = await safeFetchApiJson<any>('/api/economy/purchase', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -269,11 +285,11 @@ export async function executeServerPurchase(params: {
         ...params,
       }),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'Purchase rejected' };
-    return data;
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Server unavailable' };
+    if (!res.ok || !res.data) return { success: false, apiAvailable: true, error: res.data?.error || 'Purchase rejected' };
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
@@ -284,6 +300,7 @@ export async function collectServerBusinessRevenue(params: {
   currency?: 'NGN' | 'CAD';
 }): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   payout?: number;
   receipt?: BankReceipt;
   account?: any;
@@ -292,8 +309,8 @@ export async function collectServerBusinessRevenue(params: {
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    if (!headers.Authorization) return { success: false, error: 'Auth required' };
-    const resp = await fetch('/api/economy/business-collect', {
+    if (!headers.Authorization) return { success: false, apiAvailable: false, error: 'Auth required' };
+    const res = await safeFetchApiJson<any>('/api/economy/business-collect', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -301,11 +318,11 @@ export async function collectServerBusinessRevenue(params: {
         ...params,
       }),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'Payout rejected' };
-    return data;
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Server unavailable' };
+    if (!res.ok || !res.data) return { success: false, apiAvailable: true, error: res.data?.error || 'Payout rejected' };
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
@@ -322,6 +339,7 @@ export interface CanadaVisaApplicationPayload {
 
 export async function applyCanadaVisaServer(payload: CanadaVisaApplicationPayload): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   approved?: boolean;
   issuedDocuments?: UserDocument[];
   receipt?: BankReceipt;
@@ -331,8 +349,14 @@ export async function applyCanadaVisaServer(payload: CanadaVisaApplicationPayloa
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    if (!headers.Authorization) return { success: false, error: 'Sign in with a verified account to submit your Canada Visa application.' };
-    const resp = await fetch('/api/immigration/apply-canada', {
+    if (!headers.Authorization) {
+      return {
+        success: false,
+        apiAvailable: false,
+        error: 'Sign in with a verified account to submit your Canada Visa application.',
+      };
+    }
+    const res = await safeFetchApiJson<any>('/api/immigration/apply-canada', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -340,16 +364,23 @@ export async function applyCanadaVisaServer(payload: CanadaVisaApplicationPayloa
         ...payload,
       }),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'Application validation failed' };
-    return data;
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Server unavailable' };
+    if (!res.ok || !res.data) {
+      return { success: false, apiAvailable: true, error: res.data?.error || 'Application validation failed' };
+    }
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error submitting application' };
+    return {
+      success: false,
+      apiAvailable: false,
+      error: err instanceof Error ? err.message : 'Network error submitting application',
+    };
   }
 }
 
 export async function fetchStreetEncountersState(stateId: string): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   authenticated?: boolean;
   progression?: StreetProgressionState;
   sharedEvent?: SharedWorldStreetEvent;
@@ -357,17 +388,20 @@ export async function fetchStreetEncountersState(stateId: string): Promise<{
 }> {
   try {
     const headers = await getAuthBearerHeaders();
-    const resp = await fetch(`/api/encounters/state?stateId=${encodeURIComponent(stateId)}`, { headers });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'Failed to fetch street encounters state' };
-    return data;
+    const res = await safeFetchApiJson<any>(`/api/encounters/state?stateId=${encodeURIComponent(stateId)}`, { headers });
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Static mode' };
+    if (!res.ok || !res.data) {
+      return { success: false, apiAvailable: true, error: res.data?.error || 'Failed to fetch street encounters state' };
+    }
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
 export async function resolveStreetEncounterServer(payload: EncounterResolutionPayload): Promise<{
   success: boolean;
+  apiAvailable?: boolean;
   duplicate?: boolean;
   progression?: StreetProgressionState;
   account?: any;
@@ -377,18 +411,20 @@ export async function resolveStreetEncounterServer(payload: EncounterResolutionP
   try {
     const headers = await getAuthBearerHeaders();
     if (!headers.Authorization) {
-      return { success: false, error: 'Offline / unauthenticated session' };
+      return { success: false, apiAvailable: false, error: 'Offline / unauthenticated session' };
     }
-    const resp = await fetch('/api/encounters/resolve', {
+    const res = await safeFetchApiJson<any>('/api/encounters/resolve', {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false, error: data.error || 'Street transaction declined by server.' };
-    return data;
+    if (!res.apiAvailable) return { success: false, apiAvailable: false, error: 'Server unavailable' };
+    if (!res.ok || !res.data) {
+      return { success: false, apiAvailable: true, error: res.data?.error || 'Street transaction declined by server.' };
+    }
+    return { ...res.data, apiAvailable: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Network error' };
+    return { success: false, apiAvailable: false, error: err instanceof Error ? err.message : 'Network error' };
   }
 }
 
@@ -398,14 +434,13 @@ export async function joinSharedStreetEvent(params: {
 }): Promise<{ success: boolean; sharedEvent?: SharedWorldStreetEvent }> {
   try {
     const headers = await getAuthBearerHeaders();
-    const resp = await fetch('/api/encounters/world-event/join', {
+    const res = await safeFetchApiJson<any>('/api/encounters/world-event/join', {
       method: 'POST',
       headers,
       body: JSON.stringify(params),
     });
-    const data = await resp.json();
-    if (!resp.ok) return { success: false };
-    return data;
+    if (!res.apiAvailable || !res.ok || !res.data) return { success: false };
+    return res.data;
   } catch {
     return { success: false };
   }

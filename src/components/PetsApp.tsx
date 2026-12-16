@@ -10,6 +10,7 @@ import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { getAuthBearerHeaders } from '../services/economyService';
 import { PetViewport3D } from './PetViewport3D';
 import { PET_CATALOG, PET_CARE_SHOP, PetCareActionId, PetSpeciesCatalog } from '../data/interactivePetsCatalog';
+import { safeFetchApiJson, staticAdoptPet, staticCarePet, staticGetPetsState } from '../utils/staticApiFallback';
 
 export interface PetsAppProps {
   userProfile?: UserProfile;
@@ -62,9 +63,9 @@ export const PetsApp: React.FC<PetsAppProps> = ({
   const loadPets = useCallback(async () => {
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/pets/state', { headers });
-      const data = await resp.json();
-      if (resp.ok && data.success) {
+      const res = await safeFetchApiJson<any>('/api/pets/state', { headers });
+      const data = res.apiAvailable ? res.data : staticGetPetsState(userProfile);
+      if (data?.success) {
         if (Array.isArray(data.catalog) && data.catalog.length > 0) {
           setCatalog(data.catalog);
         }
@@ -79,13 +80,10 @@ export const PetsApp: React.FC<PetsAppProps> = ({
         }
       }
     } catch {
-      // Fallback gracefully to bundled PET_CATALOG + userProfile saved pets
-      const localSaved = Array.isArray((userProfile as any)?.ownedInteractivePets)
-        ? (userProfile as any).ownedInteractivePets
-        : [];
-      setPets(localSaved);
-      if (localSaved.length > 0 && !selectedPetId) {
-        setSelectedPetId(localSaved[0].id);
+      const fallback = staticGetPetsState(userProfile);
+      setPets(fallback.ownedPets);
+      if (fallback.ownedPets.length > 0 && !selectedPetId) {
+        setSelectedPetId(fallback.ownedPets[0].id);
       }
     } finally {
       setLoading(false);
@@ -102,19 +100,26 @@ export const PetsApp: React.FC<PetsAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/pets/buy', {
+      const currency: 'NGN' | 'CAD' = isCanada ? 'CAD' : 'NGN';
+      const res = await safeFetchApiJson<any>('/api/pets/buy', {
         method: 'POST',
         headers,
         body: JSON.stringify({
           speciesId,
           petName: petNameInput.trim() || undefined,
-          currency: isCanada ? 'CAD' : 'NGN',
+          currency,
           requestId: `pet_buy_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Adoption failed.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticAdoptPet(userProfile, {
+            speciesId,
+            petName: petNameInput.trim() || undefined,
+            currency,
+          });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Adoption failed.');
         triggerSound?.('alert');
         return;
       }
@@ -148,18 +153,21 @@ export const PetsApp: React.FC<PetsAppProps> = ({
     setBusy(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/pets/care', {
+      const currency: 'NGN' | 'CAD' = isCanada ? 'CAD' : 'NGN';
+      const res = await safeFetchApiJson<any>('/api/pets/care', {
         method: 'POST',
         headers,
         body: JSON.stringify({
           petId: activePet.id,
           action,
-          currency: isCanada ? 'CAD' : 'NGN',
+          currency,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Care action failed.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticCarePet(userProfile, { petId: activePet.id, action, currency });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Care action failed.');
         triggerSound?.('alert');
         return;
       }

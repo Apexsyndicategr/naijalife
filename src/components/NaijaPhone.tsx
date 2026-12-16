@@ -198,6 +198,7 @@ import { MySchoolPhoneApp } from './MySchoolPhoneApp';
 import { MyDealershipPhoneApp } from './MyDealershipPhoneApp';
 import { BankPhoneApp } from './BankPhoneApp';
 import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog';
+import { safeFetchApiJson } from '../utils/staticApiFallback';
 import { LaptopBrandArt } from './LaptopBrandArt';
 import { syncEconomyAccount } from '../services/economyService';
 import {
@@ -938,15 +939,12 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
     let isMounted = true;
     const fetchNepa = async () => {
       try {
-        const res = await fetch('/api/nepa/grid');
-        if (res.ok) {
-          const d = await res.json();
-          if (d.grid && isMounted) {
-            setNepaControlGrid(d.grid);
-            try {
-              localStorage.setItem('naija_life_nepa_grid', JSON.stringify(d.grid));
-            } catch {}
-          }
+        const res = await safeFetchApiJson<any>('/api/nepa/grid');
+        if (res.apiAvailable && res.ok && res.data?.grid && isMounted) {
+          setNepaControlGrid(res.data.grid);
+          try {
+            localStorage.setItem('naija_life_nepa_grid', JSON.stringify(res.data.grid));
+          } catch {}
         }
       } catch {}
     };
@@ -983,9 +981,9 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
     (async () => {
       try {
         const headers = await getAuthBearerHeaders();
-        const resp = await fetch('/api/laptops/state', { headers });
-        const data = await resp.json();
-        if (resp.ok && data.success && Array.isArray(data.catalog) && data.catalog.length >= LAPTOP_CATALOG.length) {
+        const res = await safeFetchApiJson<any>('/api/laptops/state', { headers });
+        const data = res.data;
+        if (res.apiAvailable && res.ok && data?.success && Array.isArray(data.catalog) && data.catalog.length >= LAPTOP_CATALOG.length) {
           setLaptopCatalog(data.catalog);
         } else {
           setLaptopCatalog(LAPTOP_CATALOG);
@@ -5760,7 +5758,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                       }
                       const headers = await getAuthBearerHeaders();
                       if (headers.Authorization) {
-                        const resp = await fetch('/api/laptops/buy', {
+                        const res = await safeFetchApiJson<any>('/api/laptops/buy', {
                           method: 'POST',
                           headers,
                           body: JSON.stringify({
@@ -5782,15 +5780,9 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                               : {},
                           }),
                         });
-                        const rawText = await resp.text();
-                        let data: any = null;
-                        try {
-                          data = rawText ? JSON.parse(rawText) : null;
-                        } catch {
-                          data = null;
-                        }
+                        const data = res.data;
 
-                        if (resp.ok && data?.success && data?.account) {
+                        if (res.apiAvailable && res.ok && data?.success && data?.account) {
                           if (userProfile) {
                             const mergedInventory = Array.from(
                               new Set([
@@ -5826,7 +5818,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           return;
                         }
 
-                        if (resp.status >= 400 && resp.status < 500) {
+                        if (res.apiAvailable && res.status >= 400 && res.status < 500) {
                           onShowToast(data?.error || 'Could not complete laptop purchase.');
                           triggerSound?.('alert');
                           return;
@@ -7994,12 +7986,9 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           setSuggestionTab('owner_inbox');
                           try {
                             const headers = await getAuthBearerHeaders();
-                            const res = await fetch('/api/suggestions', { headers });
-                            if (res.ok) {
-                              const data = await res.json();
-                              if (Array.isArray(data.tickets)) {
-                                setFeedbackTickets(data.tickets);
-                              }
+                            const res = await safeFetchApiJson<any>('/api/suggestions', { headers });
+                            if (res.apiAvailable && res.ok && Array.isArray(res.data?.tickets)) {
+                              setFeedbackTickets(res.data.tickets);
                             }
                           } catch {}
                         }}

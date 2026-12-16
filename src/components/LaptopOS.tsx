@@ -36,6 +36,14 @@ import { UserProfile } from '../types/game';
 import { formatNaira, formatCAD } from '../utils/formatNaira';
 import { createRequestId, getAuthBearerHeaders } from '../services/economyService';
 import { LAPTOP_CATALOG } from '../data/laptopCatalog';
+import {
+  safeFetchApiJson,
+  staticCompleteCoding,
+  staticCompleteFreelance,
+  staticGetDealershipsState,
+  staticGetSchoolsState,
+  staticRunUndergroundOp,
+} from '../utils/staticApiFallback';
 
 export interface LaptopOSProps {
   isOpen: boolean;
@@ -323,29 +331,45 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
   const loadWorkstationData = useCallback(async () => {
     try {
       const headers = await getAuthBearerHeaders();
-      const [lapResp, schResp, dlrResp] = await Promise.all([
-        fetch('/api/laptops/state', { headers }).catch(() => null),
-        fetch('/api/schools/state', { headers }).catch(() => null),
-        fetch('/api/dealerships/state', { headers }).catch(() => null),
+      const [lapRes, schRes, dlrRes] = await Promise.all([
+        safeFetchApiJson<any>('/api/laptops/state', { headers }),
+        safeFetchApiJson<any>('/api/schools/state', { headers }),
+        safeFetchApiJson<any>('/api/dealerships/state', { headers }),
       ]);
-      if (lapResp?.ok) {
-        const d = await lapResp.json().catch(() => null);
-        if (d?.success && Array.isArray(d.catalog)) setCatalog(d.catalog);
+      if (lapRes.apiAvailable && lapRes.ok && Array.isArray(lapRes.data?.catalog)) {
+        setCatalog(lapRes.data.catalog);
+      } else {
+        setCatalog(LAPTOP_CATALOG);
       }
-      if (schResp?.ok) {
-        const s = await schResp.json().catch(() => null);
-        if (s?.success && Array.isArray(s.schools)) {
-          setOwnedSchools(s.schools.filter((sc: any) => sc.ownerUid === userProfile.uid));
-        }
+
+      const schData = schRes.apiAvailable && schRes.ok ? schRes.data : staticGetSchoolsState(userProfile);
+      if (schData?.success && Array.isArray(schData.schools)) {
+        setOwnedSchools(
+          schData.schools.filter(
+            (sc: any) =>
+              sc.ownerUid === userProfile.uid ||
+              (userProfile.username && sc.ownerUsername === userProfile.username)
+          )
+        );
       }
-      if (dlrResp?.ok) {
-        const dl = await dlrResp.json().catch(() => null);
-        if (dl?.success && Array.isArray(dl.dealerships)) {
-          setOwnedDealerships(dl.dealerships.filter((d: any) => d.ownerUid === userProfile.uid));
-        }
+
+      const dlrData = dlrRes.apiAvailable && dlrRes.ok ? dlrRes.data : staticGetDealershipsState();
+      if (dlrData?.success && Array.isArray(dlrData.dealerships)) {
+        setOwnedDealerships(
+          dlrData.dealerships.filter(
+            (d: any) =>
+              d.ownerUid === userProfile.uid ||
+              (userProfile.username && d.ownerUsername === userProfile.username)
+          )
+        );
       }
-    } catch {}
-  }, [userProfile.uid]);
+    } catch {
+      const schFallback = staticGetSchoolsState(userProfile);
+      const dlrFallback = staticGetDealershipsState();
+      setOwnedSchools(schFallback.schools.filter((sc: any) => sc.ownerUid === userProfile.uid));
+      setOwnedDealerships(dlrFallback.dealerships.filter((d: any) => d.ownerUid === userProfile.uid));
+    }
+  }, [userProfile]);
 
   useEffect(() => {
     if (isOpen) loadWorkstationData();
@@ -439,7 +463,7 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
       setConsoleOutput(`PASSED! All test cases succeeded. Submitting +${currentChallenge.xpReward} XP...`);
       setBusy(true);
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/laptops/coding-complete', {
+      const res = await safeFetchApiJson<any>('/api/laptops/coding-complete', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -448,8 +472,14 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
           isCyberMission: false,
         }),
       });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data.account && onUpdateProfile) {
+      const data = res.apiAvailable
+        ? res.data || {}
+        : staticCompleteCoding(userProfile, {
+            challengeId: currentChallenge.id,
+            xpGain: currentChallenge.xpReward,
+            isCyberMission: false,
+          });
+      if ((!res.apiAvailable || res.ok) && data?.account && onUpdateProfile) {
         onUpdateProfile({
           ...userProfile,
           codingXp: data.account.codingXp,
@@ -463,7 +493,7 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
         );
         triggerSound?.('success');
       } else {
-        setConsoleOutput(data.error || 'Challenge completed.');
+        setConsoleOutput(data?.error || 'Challenge completed.');
       }
     } catch (err) {
       setConsoleOutput(`RUNTIME ERROR: ${err instanceof Error ? err.message : 'Syntax error'}`);
@@ -484,10 +514,10 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
     freelanceLockRef.current = true;
     setBusy(true);
     try {
-      const currency = isCanada ? 'CAD' : 'NGN';
+      const currency: 'NGN' | 'CAD' = isCanada ? 'CAD' : 'NGN';
       const rewardMajor = isCanada ? currentContract.payoutCAD : currentContract.payoutNGN;
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/laptops/freelance-complete', {
+      const res = await safeFetchApiJson<any>('/api/laptops/freelance-complete', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -500,8 +530,16 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
           requestId: createRequestId('fl'),
         }),
       });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data.success && data.account && onUpdateProfile) {
+      const data = res.apiAvailable
+        ? res.data || {}
+        : staticCompleteFreelance(userProfile, {
+            contractTitle: currentContract.title,
+            clientName: currentContract.client,
+            currency,
+            rewardMajor,
+            xpGain: currentContract.xpGain,
+          });
+      if ((!res.apiAvailable || res.ok) && data?.success && data?.account && onUpdateProfile) {
         onUpdateProfile({
           ...userProfile,
           ngnKobo: data.account.ngnKobo,
@@ -524,7 +562,7 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
         );
         triggerSound?.('coin');
       } else {
-        onShowToast?.(data.error || 'Could not settle freelance payout.');
+        onShowToast?.(data?.error || 'Could not settle freelance payout.');
         triggerSound?.('alert');
       }
     } finally {
@@ -542,9 +580,9 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
     setBusy(true);
     try {
       const payout = isCanada ? mission.payoutCAD : mission.payoutNGN;
-      const currency = isCanada ? 'CAD' : 'NGN';
+      const currency: 'NGN' | 'CAD' = isCanada ? 'CAD' : 'NGN';
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/laptops/coding-complete', {
+      const res = await safeFetchApiJson<any>('/api/laptops/coding-complete', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -556,9 +594,18 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
           rewardCAD: mission.payoutCAD,
         }),
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Mission blocked.');
+      const data = res.apiAvailable
+        ? res.data || {}
+        : staticCompleteCoding(userProfile, {
+            challengeId: mission.id,
+            xpGain: mission.xpReward,
+            isCyberMission: true,
+            currency,
+            rewardNGN: mission.payoutNGN,
+            rewardCAD: mission.payoutCAD,
+          });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Mission blocked.');
         triggerSound?.('alert');
         return;
       }
@@ -595,9 +642,9 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
     setBusy(true);
     try {
       const puzzleCorrect = selectedPuzzleIdx === currentCyberNode.correctIdx;
-      const currency = isCanada ? 'CAD' : 'NGN';
+      const currency: 'NGN' | 'CAD' = isCanada ? 'CAD' : 'NGN';
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/laptops/underground-op', {
+      const res = await safeFetchApiJson<any>('/api/laptops/underground-op', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -613,9 +660,20 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
           requestId: createRequestId('cyop'),
         }),
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.success) {
-        onShowToast?.(data.error || 'Operation failed.');
+      const data = res.apiAvailable
+        ? res.data || {}
+        : staticRunUndergroundOp(userProfile, {
+            opName: currentCyberNode.name,
+            puzzleCorrect,
+            riskPct: currentCyberNode.riskPct,
+            rewardNGN: currentCyberNode.rewardNGN,
+            rewardCAD: currentCyberNode.rewardCAD,
+            penaltyNGN: currentCyberNode.penaltyNGN,
+            penaltyCAD: currentCyberNode.penaltyCAD,
+            currency,
+          });
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Operation failed.');
         triggerSound?.('alert');
         return;
       }
@@ -941,32 +999,38 @@ export const LaptopOS: React.FC<LaptopOSProps> = ({
                       </span>
                     </div>
                   ))}
-                  {ownedSchools.map((s) => (
-                    <div key={s.id} className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs">
-                      <div>
-                        <div className="font-black text-white">{s.name} ({s.typeLabel})</div>
-                        <div className="text-[10px] text-zinc-400">
-                          Status: {s.status} · Courses: {s.courses?.length || 0} · Students: {s.enrollmentsCount || 0}
+                  {ownedSchools.map((s) => {
+                    const rev = s.revenueMajor ?? (s.currency === 'CAD' ? s.totalRevenueCAD : s.totalRevenueNGN) ?? 0;
+                    return (
+                      <div key={s.id} className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs">
+                        <div>
+                          <div className="font-black text-white">{s.name} ({s.typeLabel || s.schoolTypeName})</div>
+                          <div className="text-[10px] text-zinc-400">
+                            Status: {s.status} · Courses: {s.courses?.length || 0} · Students: {s.enrollmentsCount ?? s.enrollments?.length ?? 0}
+                          </div>
                         </div>
+                        <span className="font-mono text-emerald-300 font-bold tabular-nums">
+                          Rev: {s.currency === 'CAD' ? formatCAD(rev) : formatNaira(rev)}
+                        </span>
                       </div>
-                      <span className="font-mono text-emerald-300 font-bold tabular-nums">
-                        Rev: {s.currency === 'CAD' ? formatCAD(s.revenueMajor || 0) : formatNaira(s.revenueMajor || 0)}
-                      </span>
-                    </div>
-                  ))}
-                  {ownedDealerships.map((d) => (
-                    <div key={d.id} className="p-3 rounded-xl bg-sky-950/30 border border-sky-500/30 flex items-center justify-between text-xs">
-                      <div>
-                        <div className="font-black text-white">{d.name} ({d.tierLabel})</div>
-                        <div className="text-[10px] text-zinc-400">
-                          Stocked: {(d.inventory || []).filter((v: any) => v.status === 'AVAILABLE').length} · Sold: {d.totalSoldCount || 0}
+                    );
+                  })}
+                  {ownedDealerships.map((d) => {
+                    const rev = d.revenueMajor ?? (d.currency === 'CAD' ? d.totalRevenueCAD : d.totalRevenueNGN) ?? 0;
+                    return (
+                      <div key={d.id} className="p-3 rounded-xl bg-sky-950/30 border border-sky-500/30 flex items-center justify-between text-xs">
+                        <div>
+                          <div className="font-black text-white">{d.name} ({d.tierLabel || d.tierName})</div>
+                          <div className="text-[10px] text-zinc-400">
+                            Stocked: {(d.inventory || []).filter((v: any) => v.status === 'AVAILABLE').length} · Sold: {d.totalSoldCount || 0}
+                          </div>
                         </div>
+                        <span className="font-mono text-sky-300 font-bold tabular-nums">
+                          Sales: {d.currency === 'CAD' ? formatCAD(rev) : formatNaira(rev)}
+                        </span>
                       </div>
-                      <span className="font-mono text-sky-300 font-bold tabular-nums">
-                        Sales: {d.currency === 'CAD' ? formatCAD(d.revenueMajor || 0) : formatNaira(d.revenueMajor || 0)}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {(userProfile.ownedBusinesses || []).length === 0 && ownedSchools.length === 0 && ownedDealerships.length === 0 && (
                     <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-zinc-400 text-center">
                       Establish businesses in Empire Biz, My School, or My Dealership on your phone to track live company performance here.

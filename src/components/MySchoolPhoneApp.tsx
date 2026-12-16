@@ -18,6 +18,22 @@ import {
 import { auth } from '../firebase';
 import { UserProfile } from '../types/game';
 import { formatNaira, formatCadFromCents } from '../utils/formatNaira';
+import {
+  SHARED_SCHOOL_COURSE_CATALOG,
+  SHARED_SCHOOL_TYPES,
+} from '../data/sharedEcosystemCatalogs';
+import {
+  safeFetchApiJson,
+  staticAddSchoolCourse,
+  staticCompleteSchoolLesson,
+  staticEnrollSchoolCourse,
+  staticEstablishSchool,
+  staticGetSchoolsState,
+  staticSubmitSchoolExam,
+  staticUpdateSchoolAdmission,
+  staticUpdateSchoolTuition,
+  staticUpgradeSchool,
+} from '../utils/staticApiFallback';
 
 interface MySchoolPhoneAppProps {
   userProfile: UserProfile | null;
@@ -46,8 +62,8 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const [schoolTypes, setSchoolTypes] = useState<any[]>([]);
-  const [courseCatalog, setCourseCatalog] = useState<any[]>([]);
+  const [schoolTypes, setSchoolTypes] = useState<any[]>(SHARED_SCHOOL_TYPES);
+  const [courseCatalog, setCourseCatalog] = useState<any[]>(SHARED_SCHOOL_COURSE_CATALOG);
   const [schools, setSchools] = useState<any[]>([]);
   const [myEnrollments, setMyEnrollments] = useState<any[]>([]);
 
@@ -107,26 +123,39 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
   const fetchSchoolState = useCallback(async () => {
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/state', {
+      const res = await safeFetchApiJson('/api/schools/state', {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setSchoolTypes(data.schoolTypes || []);
-        setCourseCatalog(data.courseCatalog || []);
-        setSchools(data.schools || []);
-        setMyEnrollments(data.myEnrollments || []);
-        const mine = (data.schools || []).filter((s: any) => s.ownerUid === userProfile?.uid);
+      if (res.apiAvailable && res.ok && res.data?.success) {
+        setSchoolTypes(res.data.schoolTypes || SHARED_SCHOOL_TYPES);
+        setCourseCatalog(res.data.courseCatalog || SHARED_SCHOOL_COURSE_CATALOG);
+        setSchools(res.data.schools || []);
+        setMyEnrollments(res.data.myEnrollments || []);
+        const mine = (res.data.schools || []).filter((s: any) => s.ownerUid === userProfile?.uid);
         if (mine.length > 0 && !selectedOwnerSchoolId) {
           setSelectedOwnerSchoolId(mine[0].id);
         }
+        return;
+      }
+      const fb = staticGetSchoolsState(userProfile);
+      setSchoolTypes(fb.schoolTypes);
+      setCourseCatalog(fb.courseCatalog);
+      setSchools(fb.schools);
+      setMyEnrollments(fb.myEnrollments);
+      const mine = fb.schools.filter((s: any) => s.ownerUid === (userProfile?.uid || 'guest'));
+      if (mine.length > 0 && !selectedOwnerSchoolId) {
+        setSelectedOwnerSchoolId(mine[0].id);
       }
     } catch {
-      // silent retry on timer
+      const fb = staticGetSchoolsState(userProfile);
+      setSchoolTypes(fb.schoolTypes);
+      setCourseCatalog(fb.courseCatalog);
+      setSchools(fb.schools);
+      setMyEnrollments(fb.myEnrollments);
     } finally {
       setLoading(false);
     }
-  }, [userProfile?.uid, selectedOwnerSchoolId]);
+  }, [userProfile, selectedOwnerSchoolId]);
 
   useEffect(() => {
     fetchSchoolState();
@@ -170,7 +199,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     setBusyKey('establish');
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/establish', {
+      const res = await safeFetchApiJson('/api/schools/establish', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -189,17 +218,35 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Could not establish school.');
-        triggerSound?.('alert');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok || !data?.success) {
+          onShowToast(data?.error || 'Could not establish school.');
+          triggerSound?.('alert');
+          return;
+        }
+      } else {
+        data = staticEstablishSchool(userProfile, {
+          name: cleanName,
+          motto: newMotto,
+          schoolTypeId: newTypeId,
+          brandColor: newColor,
+          stateId: currentStateId,
+          x: newX,
+          y: newY,
+          currency: payCurrency,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Could not establish school.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       syncProfileWalletFromAccount(data.account, data.licenseDocument);
       setNewName('');
       setSelectedOwnerSchoolId(data.school.id);
       await fetchSchoolState();
-      onShowToast(`${data.school.name} charter approved! 5-minute campus construction has begun.`);
+      onShowToast(`${data.school.name} charter approved! Campus construction has begun.`);
       triggerSound?.('coin');
     } catch {
       onShowToast('Network error establishing school.');
@@ -214,7 +261,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     try {
       const token = await getToken();
       const tuitionVal = Number(customTuitionInput);
-      const res = await fetch('/api/schools/courses/add', {
+      const res = await safeFetchApiJson('/api/schools/courses/add', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -230,11 +277,26 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Failed adding department.');
-        triggerSound?.('alert');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok || !data?.success) {
+          onShowToast(data?.error || 'Failed adding department.');
+          triggerSound?.('alert');
+          return;
+        }
+      } else {
+        data = staticAddSchoolCourse(userProfile, {
+          schoolId: activeOwnerSchool.id,
+          courseId: addCourseId,
+          currency: payCurrency,
+          tuitionNGN: payCurrency === 'NGN' && tuitionVal > 0 ? tuitionVal : undefined,
+          tuitionCAD: payCurrency === 'CAD' && tuitionVal > 0 ? tuitionVal : undefined,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Failed adding department.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       syncProfileWalletFromAccount(data.account);
       setCustomTuitionInput('');
@@ -258,7 +320,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     setBusyKey(`tuit_${courseId}`);
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/courses/tuition', {
+      const res = await safeFetchApiJson('/api/schools/courses/tuition', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -267,10 +329,17 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           ...(payCurrency === 'CAD' ? { tuitionCAD: raw } : { tuitionNGN: raw }),
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onShowToast(data.error || 'Could not update tuition.');
-        return;
+      if (res.apiAvailable) {
+        if (!res.ok) {
+          onShowToast(res.data?.error || 'Could not update tuition.');
+          return;
+        }
+      } else {
+        staticUpdateSchoolTuition({
+          schoolId: activeOwnerSchool.id,
+          courseId,
+          ...(payCurrency === 'CAD' ? { tuitionCAD: raw } : { tuitionNGN: raw }),
+        });
       }
       await fetchSchoolState();
       onShowToast('Tuition schedule updated.');
@@ -287,7 +356,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     setBusyKey('upgrade');
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/upgrade', {
+      const res = await safeFetchApiJson('/api/schools/upgrade', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -297,11 +366,20 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onShowToast(data.error || 'Upgrade failed.');
-        triggerSound?.('alert');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok) {
+          onShowToast(data?.error || 'Upgrade failed.');
+          triggerSound?.('alert');
+          return;
+        }
+      } else {
+        data = staticUpgradeSchool(userProfile, { schoolId: activeOwnerSchool.id, currency: payCurrency });
+        if (!data.success) {
+          onShowToast(data.error || 'Upgrade failed.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       syncProfileWalletFromAccount(data.account);
       await fetchSchoolState();
@@ -319,7 +397,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     setBusyKey('rules');
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/admission', {
+      const res = await safeFetchApiJson('/api/schools/admission', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -329,10 +407,18 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           admissionNote: admissionNoteInput,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onShowToast(data.error || 'Failed updating rules.');
-        return;
+      if (res.apiAvailable) {
+        if (!res.ok) {
+          onShowToast(res.data?.error || 'Failed updating rules.');
+          return;
+        }
+      } else {
+        staticUpdateSchoolAdmission({
+          schoolId: activeOwnerSchool.id,
+          openEnrollment: openEnrollInput,
+          minCodingLevel: minLevelInput,
+          admissionNote: admissionNoteInput,
+        });
       }
       await fetchSchoolState();
       onShowToast('Admission criteria updated.');
@@ -348,7 +434,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     setBusyKey(`enr_${schoolId}_${courseId}`);
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/enroll', {
+      const res = await safeFetchApiJson('/api/schools/enroll', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -360,11 +446,25 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           profileHint: userProfile,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Enrollment could not be completed.');
-        triggerSound?.('alert');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok || !data?.success) {
+          onShowToast(data?.error || 'Enrollment could not be completed.');
+          triggerSound?.('alert');
+          return;
+        }
+      } else {
+        data = staticEnrollSchoolCourse(userProfile, {
+          schoolId,
+          courseId,
+          currency: payCurrency,
+          codingLevel: userProfile?.codingLevel || 1,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Enrollment could not be completed.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       syncProfileWalletFromAccount(data.account);
       await fetchSchoolState();
@@ -381,17 +481,22 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
   const handleReadLesson = async (schoolId: string, courseId: string, lessonIndex: number) => {
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/lesson', {
+      const res = await safeFetchApiJson('/api/schools/lesson', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({ schoolId, courseId, lessonIndex }),
       });
-      if (res.ok) {
+      if (res.apiAvailable) {
+        if (res.ok) {
+          await fetchSchoolState();
+          onShowToast(`Lesson ${lessonIndex + 1} completed!`);
+        } else {
+          onShowToast(res.data?.error || 'Could not record lesson completion.');
+        }
+      } else {
+        staticCompleteSchoolLesson(userProfile, { schoolId, courseId, lessonIndex });
         await fetchSchoolState();
         onShowToast(`Lesson ${lessonIndex + 1} completed!`);
-      } else {
-        const data = await res.json().catch(() => ({}));
-        onShowToast(data.error || 'Could not record lesson completion.');
       }
     } catch {
       onShowToast('Network error saving lesson progress.');
@@ -408,7 +513,7 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
     setBusyKey('exam');
     try {
       const token = await getToken();
-      const res = await fetch('/api/schools/exam', {
+      const res = await safeFetchApiJson('/api/schools/exam', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
@@ -418,10 +523,23 @@ export const MySchoolPhoneApp: React.FC<MySchoolPhoneAppProps> = ({
           answers,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onShowToast(data.error || 'Submission failed.');
-        return;
+      let data = res.data;
+      if (res.apiAvailable) {
+        if (!res.ok) {
+          onShowToast(data?.error || 'Submission failed.');
+          return;
+        }
+      } else {
+        data = staticSubmitSchoolExam(userProfile, {
+          schoolId,
+          courseId,
+          assignmentSummary: assignmentText,
+          answers,
+        });
+        if (!data.success) {
+          onShowToast(data.error || 'Submission failed.');
+          return;
+        }
       }
       if (data.certificateDocument) {
         syncProfileWalletFromAccount(null, data.certificateDocument);

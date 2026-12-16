@@ -33,6 +33,16 @@ import {
   executeServerFxExchange,
   executeServerSavings,
 } from '../services/economyService';
+import { SHARED_BANK_CATALOG } from '../data/sharedEcosystemCatalogs';
+import {
+  safeFetchApiJson,
+  staticBankTransfer,
+  staticChangeBankPin,
+  staticCreateBankAccount,
+  staticGetBankState,
+  staticLoginBankAccount,
+  staticSetupBankCredentials,
+} from '../utils/staticApiFallback';
 
 interface BankPhoneAppProps {
   userProfile: UserProfile | null;
@@ -72,7 +82,7 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const [banks, setBanks] = useState<any[]>([]);
+  const [banks, setBanks] = useState<any[]>(SHARED_BANK_CATALOG);
   const [accounts, setAccounts] = useState<any[]>([]);
 
   // Active logged-in bank session (strictly independent of Naija Life Firebase auth)
@@ -137,24 +147,27 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
   const fetchBankState = useCallback(async () => {
     try {
       const token = await getToken();
-      if (!token) {
-        setLoading(false);
-        return;
+      if (token) {
+        const res = await safeFetchApiJson('/api/banking/state', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.apiAvailable && res.ok && res.data?.success) {
+          setBanks(res.data.banks || SHARED_BANK_CATALOG);
+          setAccounts(res.data.accounts || []);
+          return;
+        }
       }
-      const res = await fetch('/api/banking/state', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setBanks(data.banks || []);
-        setAccounts(data.accounts || []);
-      }
+      const fallback = staticGetBankState(userProfile);
+      setBanks(fallback.banks);
+      setAccounts(fallback.accounts);
     } catch {
-      // silent
+      const fallback = staticGetBankState(userProfile);
+      setBanks(fallback.banks);
+      setAccounts(fallback.accounts);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [userProfile]);
 
   useEffect(() => {
     fetchBankState();
@@ -182,21 +195,40 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
     try {
       const token = await getToken();
       if (!authModalAcct.credentialsConfigured) {
-        const res = await fetch('/api/banking/setup-credentials', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
+        let data: any = null;
+        if (token) {
+          const res = await safeFetchApiJson('/api/banking/setup-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              accountId: authModalAcct.accountId,
+              holderName: setupHolderInput,
+              bankPassword: authPasswordInput,
+              pin4: setupPinInput,
+            }),
+          });
+          if (res.apiAvailable) {
+            if (!res.ok || !res.data?.success) {
+              onShowToast(res.data?.error || 'Could not activate bank credentials.');
+              triggerSound?.('alert');
+              return;
+            }
+            data = res.data;
+          }
+        }
+        if (!data) {
+          const fb = staticSetupBankCredentials(userProfile, {
             accountId: authModalAcct.accountId,
             holderName: setupHolderInput,
             bankPassword: authPasswordInput,
             pin4: setupPinInput,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          onShowToast(data.error || 'Could not activate bank credentials.');
-          triggerSound?.('alert');
-          return;
+          });
+          if (!fb.success) {
+            onShowToast(fb.error || 'Could not activate bank credentials.');
+            triggerSound?.('alert');
+            return;
+          }
+          data = fb;
         }
         setBankTokensByAcctId((prev) => ({ ...prev, [authModalAcct.accountId]: data.bankToken }));
         setActiveAccountId(authModalAcct.accountId);
@@ -206,20 +238,37 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
         onShowToast(`${data.account.bankName} password & 4-digit PIN encrypted and activated!`);
         triggerSound?.('coin');
       } else {
-        const res = await fetch('/api/banking/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            bankId: authModalAcct.bankId,
+        let data: any = null;
+        if (token) {
+          const res = await safeFetchApiJson('/api/banking/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              bankId: authModalAcct.bankId,
+              accountNumberOrId: authModalAcct.accountId,
+              bankPassword: authPasswordInput,
+            }),
+          });
+          if (res.apiAvailable) {
+            if (!res.ok || !res.data?.success) {
+              onShowToast(res.data?.error || 'Incorrect bank password.');
+              triggerSound?.('alert');
+              return;
+            }
+            data = res.data;
+          }
+        }
+        if (!data) {
+          const fb = staticLoginBankAccount(userProfile, {
             accountNumberOrId: authModalAcct.accountId,
             bankPassword: authPasswordInput,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          onShowToast(data.error || 'Incorrect bank password.');
-          triggerSound?.('alert');
-          return;
+          });
+          if (!fb.success) {
+            onShowToast(fb.error || 'Incorrect bank password.');
+            triggerSound?.('alert');
+            return;
+          }
+          data = fb;
         }
         setBankTokensByAcctId((prev) => ({ ...prev, [authModalAcct.accountId]: data.bankToken }));
         setActiveAccountId(authModalAcct.accountId);
@@ -240,13 +289,15 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
   const handleBankLogout = async () => {
     if (!activeAccount) return;
     const tok = bankTokensByAcctId[activeAccount.accountId];
-    if (tok) {
+    if (tok && !tok.startsWith('sbt_')) {
       const token = await getToken();
-      await fetch('/api/banking/logout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ bankToken: tok }),
-      }).catch(() => {});
+      if (token) {
+        await fetch('/api/banking/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ bankToken: tok }),
+        }).catch(() => {});
+      }
     }
     setBankTokensByAcctId((prev) => {
       const copy = { ...prev };
@@ -264,22 +315,42 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
     setBusy(true);
     try {
       const token = await getToken();
-      const res = await fetch('/api/banking/create-account', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
+      let data: any = null;
+      if (token) {
+        const res = await safeFetchApiJson('/api/banking/create-account', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            bankId: newBankId,
+            holderName: newHolderName,
+            bankPassword: newBankPassword,
+            pin4: newPin4,
+            initialDepositMajor: Number(newInitDeposit) || 0,
+          }),
+        });
+        if (res.apiAvailable) {
+          if (!res.ok || !res.data?.success) {
+            onShowToast(res.data?.error || 'Account creation failed.');
+            triggerSound?.('alert');
+            return;
+          }
+          data = res.data;
+        }
+      }
+      if (!data) {
+        const fb = staticCreateBankAccount(userProfile, {
           bankId: newBankId,
           holderName: newHolderName,
           bankPassword: newBankPassword,
           pin4: newPin4,
           initialDepositMajor: Number(newInitDeposit) || 0,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Account creation failed.');
-        triggerSound?.('alert');
-        return;
+        });
+        if (!fb.success) {
+          onShowToast(fb.error || 'Account creation failed.');
+          triggerSound?.('alert');
+          return;
+        }
+        data = fb;
       }
       if (data.economyAccount) syncEconomyWallet(data.economyAccount);
       setBankTokensByAcctId((prev) => ({ ...prev, [data.account.accountId]: data.bankToken }));
@@ -318,25 +389,46 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
     setBusy(true);
     try {
       const token = await getToken();
-      const res = await fetch('/api/banking/transfer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          bankToken: activeBankToken,
+      let data: any = null;
+      if (token && !activeBankToken.startsWith('sbt_')) {
+        const res = await safeFetchApiJson('/api/banking/transfer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            bankToken: activeBankToken,
+            fromAccountId: activeAccount.accountId,
+            toIdentifier: toIdentifier.trim(),
+            toBankId: toBankId || undefined,
+            amountMajor: amt,
+            pin4: transferPin4,
+            note: transferNote.trim(),
+            requestId: `BNKTX_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          }),
+        });
+        if (res.apiAvailable) {
+          if (!res.ok || !res.data?.success) {
+            onShowToast(res.data?.error || 'Transfer rejected.');
+            triggerSound?.('alert');
+            return;
+          }
+          data = res.data;
+        }
+      }
+      if (!data) {
+        const fb = staticBankTransfer(userProfile, {
           fromAccountId: activeAccount.accountId,
           toIdentifier: toIdentifier.trim(),
           toBankId: toBankId || undefined,
           amountMajor: amt,
           pin4: transferPin4,
           note: transferNote.trim(),
-          requestId: `BNKTX_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Transfer rejected.');
-        triggerSound?.('alert');
-        return;
+        });
+        if (!fb.success) {
+          onShowToast(fb.error || 'Transfer rejected.');
+          triggerSound?.('alert');
+          return;
+        }
+        data = fb;
       }
       if (data.economyAccount) syncEconomyWallet(data.economyAccount);
       setToIdentifier('');
@@ -365,21 +457,39 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
     setBusy(true);
     try {
       const token = await getToken();
-      const res = await fetch('/api/banking/change-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
+      let handled = false;
+      if (token) {
+        const res = await safeFetchApiJson('/api/banking/change-pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            accountId: activeAccount.accountId,
+            bankPassword: pinPwd,
+            oldPin4: oldPin,
+            newPin4: nextPin,
+          }),
+        });
+        if (res.apiAvailable) {
+          if (!res.ok || !res.data?.success) {
+            onShowToast(res.data?.error || 'Could not update PIN.');
+            triggerSound?.('alert');
+            return;
+          }
+          handled = true;
+        }
+      }
+      if (!handled) {
+        const fb = staticChangeBankPin(userProfile, {
           accountId: activeAccount.accountId,
           bankPassword: pinPwd,
           oldPin4: oldPin,
           newPin4: nextPin,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        onShowToast(data.error || 'Could not update PIN.');
-        triggerSound?.('alert');
-        return;
+        });
+        if (!fb.success) {
+          onShowToast(fb.error || 'Could not update PIN.');
+          triggerSound?.('alert');
+          return;
+        }
       }
       setPinPwd('');
       setOldPin('');
@@ -882,7 +992,7 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
                       return;
                     }
                     const srv = await executeServerSavings({ currency: 'NGN', action: 'deposit', amount: amt });
-                    if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
+                    if (srv.error && srv.apiAvailable !== false && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
                       onShowToast(srv.error);
                       return;
                     }
@@ -914,7 +1024,7 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
                       return;
                     }
                     const srv = await executeServerSavings({ currency: 'NGN', action: 'withdraw', amount: amt });
-                    if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
+                    if (srv.error && srv.apiAvailable !== false && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
                       onShowToast(srv.error);
                       return;
                     }
@@ -998,7 +1108,7 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
                       return;
                     }
                     const srv = await executeServerSavings({ currency: 'CAD', action: 'deposit', amount: amt });
-                    if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
+                    if (srv.error && srv.apiAvailable !== false && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
                       onShowToast(srv.error);
                       return;
                     }
@@ -1030,7 +1140,7 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
                       return;
                     }
                     const srv = await executeServerSavings({ currency: 'CAD', action: 'withdraw', amount: amt });
-                    if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
+                    if (srv.error && srv.apiAvailable !== false && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
                       onShowToast(srv.error);
                       return;
                     }
@@ -1094,7 +1204,7 @@ export const BankPhoneApp: React.FC<BankPhoneAppProps> = ({
                   direction: fxDirection === 'ngn_to_cad' ? 'NGN_TO_CAD' : 'CAD_TO_NGN',
                   amount: amt,
                 });
-                if (srv.error && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
+                if (srv.error && srv.apiAvailable !== false && !srv.error.includes('Auth required') && !srv.error.includes('not initialized')) {
                   onShowToast(srv.error);
                   return;
                 }

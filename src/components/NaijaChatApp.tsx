@@ -38,6 +38,24 @@ import { parseMinorString, majorToMinor } from '../utils/bigMoney';
 import { getAuthBearerHeaders } from '../services/economyService';
 import { realtimeClient } from '../services/realtimeClient';
 import { resolveFirestoreRecipientByUsername } from '../services/firebaseAccountService';
+import {
+  safeFetchApiJson,
+  staticCancelChatPlus,
+  staticChatReact,
+  staticChatRead,
+  staticChatSend,
+  staticCreateChatGroup,
+  staticFriendRequest,
+  staticFriendRespond,
+  staticGetChatState,
+  staticGetChatUsers,
+  staticPostChatStory,
+  staticReactChatStory,
+  staticSubscribeChatPlus,
+  staticToggleBlockChatUser,
+  staticUpdateChatProfile,
+  staticViewChatStory,
+} from '../utils/staticApiFallback';
 
 const NAIJA_TO_USD = 1 / 1450;
 const NGN_TO_CAD = 1 / ECONOMY_CONFIG.cadToNgnRate;
@@ -246,23 +264,26 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
   const [busyAction, setBusyAction] = useState(false);
   const typingCooldownRef = useRef<number>(0);
 
+  const actorUsername = myUsername || 'citizen';
+
   const loadState = useCallback(
     async (quiet = false) => {
-      if (!myUsername) {
-        if (!quiet) setLoading(false);
-        return;
-      }
       if (!quiet) setLoading(true);
       try {
         const headers = await getAuthBearerHeaders();
-        const [stateResp, usersResp] = await Promise.all([
-          fetch(`/api/naijachat/state?username=${encodeURIComponent(myUsername)}`, { headers }),
-          fetch('/api/naijachat/users', { headers }),
+        const [stateRes, usersRes] = await Promise.all([
+          safeFetchApiJson<any>(`/api/naijachat/state?username=${encodeURIComponent(actorUsername)}`, { headers }),
+          safeFetchApiJson<any>('/api/naijachat/users', { headers }),
         ]);
-        const stateData = await stateResp.json();
-        const usersData = await usersResp.json();
 
-        if (stateResp.ok && stateData.success) {
+        const stateData = stateRes.apiAvailable
+          ? stateRes.data
+          : staticGetChatState(actorUsername, userProfile);
+        const usersData = usersRes.apiAvailable
+          ? usersRes.data
+          : staticGetChatUsers(actorUsername, userProfile);
+
+        if ((!stateRes.apiAvailable || stateRes.ok) && stateData?.success) {
           setProfile(stateData.profile || null);
           setMessages(Array.isArray(stateData.messages) ? stateData.messages : []);
           setStories(Array.isArray(stateData.stories) ? stateData.stories : []);
@@ -291,7 +312,7 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
           }
 
           if (stateData.profile && !editDisplayName) {
-            setEditDisplayName(stateData.profile.displayName || myUsername);
+            setEditDisplayName(stateData.profile.displayName || actorUsername);
             setEditBio(stateData.profile.bio || '');
             setEditEmoji(stateData.profile.avatarEmoji || '😎');
             setEditPrivacyMsg(stateData.profile.privacyMessages || 'everyone');
@@ -299,21 +320,28 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
           }
 
           const unread = (stateData.messages || []).filter(
-            (m: ChatMessage) => m.fromUser !== myUsername && !(m.readBy || []).includes(myUsername)
+            (m: ChatMessage) => m.fromUser !== actorUsername && !(m.readBy || []).includes(actorUsername)
           ).length;
           onUnreadCountChange?.(unread);
         }
 
-        if (usersResp.ok && Array.isArray(usersData.users)) {
+        if ((!usersRes.apiAvailable || usersRes.ok) && Array.isArray(usersData?.users)) {
           setDirectory(usersData.users);
         }
       } catch {
-        // silent retry next cycle
+        const stateFallback = staticGetChatState(actorUsername, userProfile);
+        const usersFallback = staticGetChatUsers(actorUsername, userProfile);
+        setProfile(stateFallback.profile || null);
+        setMessages(stateFallback.messages || []);
+        setStories(stateFallback.stories || []);
+        setGroups(stateFallback.groups || []);
+        setOnlineUsers(stateFallback.onlineUsers || []);
+        setDirectory(usersFallback.users || []);
       } finally {
         if (!quiet) setLoading(false);
       }
     },
-    [editDisplayName, myUsername, onUnreadCountChange, onShowToast, onUpdateProfile, userProfile]
+    [editDisplayName, actorUsername, onUnreadCountChange, onShowToast, onUpdateProfile, userProfile]
   );
 
   useEffect(() => {
@@ -343,26 +371,31 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
 
   // Mark active thread messages as read
   useEffect(() => {
-    if ((!activeDm && !activeGroupId) || !myUsername) return;
+    if (!activeDm && !activeGroupId) return;
+    const peerOrGroupId = activeGroupId || activeDm || '';
+    const isGroup = Boolean(activeGroupId);
     const markRead = async () => {
       try {
         const headers = await getAuthBearerHeaders();
-        await fetch('/api/naijachat/read', {
+        const res = await safeFetchApiJson<any>('/api/naijachat/read', {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            username: myUsername,
-            peerOrGroupId: activeGroupId || activeDm,
-            isGroup: Boolean(activeGroupId),
+            username: actorUsername,
+            peerOrGroupId,
+            isGroup,
           }),
         });
+        if (!res.apiAvailable) {
+          staticChatRead(actorUsername, peerOrGroupId, isGroup);
+        }
         loadState(true);
       } catch {
         // ignore
       }
     };
     markRead();
-  }, [activeDm, activeGroupId, messages.length, myUsername, loadState]);
+  }, [activeDm, activeGroupId, messages.length, actorUsername, loadState]);
 
   // Firestore handle fallback search if handle not yet in local directory
   useEffect(() => {
@@ -563,24 +596,25 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/send', {
+      const payload = {
+        fromUsername: actorUsername,
+        toUsername: activeDm || undefined,
+        groupId: activeGroupId || undefined,
+        text: composerText.trim(),
+        mediaDataUrl: mediaDataUrl || undefined,
+        mediaType,
+        durationSecs: mediaType === 'voice' ? voiceDurationSecs : undefined,
+        filterUsed,
+        disappearSeconds: disappearSec,
+      };
+      const res = await safeFetchApiJson<any>('/api/naijachat/send', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          fromUsername: myUsername,
-          toUsername: activeDm || undefined,
-          groupId: activeGroupId || undefined,
-          text: composerText.trim(),
-          mediaDataUrl: mediaDataUrl || undefined,
-          mediaType,
-          durationSecs: mediaType === 'voice' ? voiceDurationSecs : undefined,
-          filterUsed,
-          disappearSeconds: disappearSec,
-        }),
+        body: JSON.stringify(payload),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Could not send message.');
+      const data = res.apiAvailable ? res.data : staticChatSend(actorUsername, payload);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not send message.');
         triggerSound?.('alert');
         return;
       }
@@ -602,11 +636,14 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
   const handleReactMessage = async (messageId: string, emoji: string) => {
     try {
       const headers = await getAuthBearerHeaders();
-      await fetch('/api/naijachat/react', {
+      const res = await safeFetchApiJson<any>('/api/naijachat/react', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ username: myUsername, messageId, emoji }),
+        body: JSON.stringify({ username: actorUsername, messageId, emoji }),
       });
+      if (!res.apiAvailable) {
+        staticChatReact(actorUsername, messageId, emoji);
+      }
       loadState(true);
     } catch {
       // ignore
@@ -617,14 +654,14 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/friend-request', {
+      const res = await safeFetchApiJson<any>('/api/naijachat/friend-request', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ fromUsername: myUsername, toUsername }),
+        body: JSON.stringify({ fromUsername: actorUsername, toUsername }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Request failed.');
+      const data = res.apiAvailable ? res.data : staticFriendRequest(actorUsername, toUsername);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Request failed.');
         triggerSound?.('alert');
         return;
       }
@@ -640,18 +677,18 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/friend-respond', {
+      const res = await safeFetchApiJson<any>('/api/naijachat/friend-respond', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ username: myUsername, requesterUsername, accept }),
+        body: JSON.stringify({ username: actorUsername, requesterUsername, accept }),
       });
-      const data = await resp.json();
-      if (resp.ok) {
+      const data = res.apiAvailable ? res.data : staticFriendRespond(actorUsername, requesterUsername, accept);
+      if ((!res.apiAvailable || res.ok) && data?.success) {
         onShowToast?.(accept ? 'Friend added!' : 'Request declined.');
         triggerSound?.(accept ? 'success' : 'coin');
         loadState(true);
       } else {
-        onShowToast?.(data.error || 'Failed to update request.');
+        onShowToast?.(data?.error || 'Failed to update request.');
       }
     } finally {
       setBusyAction(false);
@@ -666,14 +703,16 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/groups', {
+      const res = await safeFetchApiJson<any>('/api/naijachat/groups', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ creator: myUsername, name: groupNameInput.trim(), members: groupMemberChecks }),
+        body: JSON.stringify({ creator: actorUsername, name: groupNameInput.trim(), members: groupMemberChecks }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Group creation failed.');
+      const data = res.apiAvailable
+        ? res.data
+        : staticCreateChatGroup(actorUsername, groupNameInput.trim(), groupMemberChecks);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Group creation failed.');
         return;
       }
       setCreatingGroup(false);
@@ -696,21 +735,22 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/stories', {
+      const payload = {
+        username: actorUsername,
+        caption: storyCaption.trim(),
+        mediaDataUrl: storyMediaUrl || undefined,
+        mediaType: storyMediaType,
+        audience: (storyAudience === 'public' ? 'public' : 'friends') as 'friends' | 'public',
+        storyStyle: isPlusActive ? storyStyle : 'classic',
+      };
+      const res = await safeFetchApiJson<any>('/api/naijachat/stories', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          username: myUsername,
-          caption: storyCaption.trim(),
-          mediaDataUrl: storyMediaUrl || undefined,
-          mediaType: storyMediaType,
-          audience: storyAudience === 'public' ? 'public' : 'friends',
-          storyStyle: isPlusActive ? storyStyle : 'classic',
-        }),
+        body: JSON.stringify(payload),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Could not post story.');
+      const data = res.apiAvailable ? res.data : staticPostChatStory(actorUsername, payload);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Could not post story.');
         return;
       }
       setStoryCaption('');
@@ -728,11 +768,14 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setViewingStory(st);
     try {
       const headers = await getAuthBearerHeaders();
-      await fetch('/api/naijachat/stories/view', {
+      const res = await safeFetchApiJson<any>('/api/naijachat/stories/view', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ username: myUsername, storyId: st.id }),
+        body: JSON.stringify({ username: actorUsername, storyId: st.id }),
       });
+      if (!res.apiAvailable) {
+        staticViewChatStory(actorUsername, st.id);
+      }
       loadState(true);
     } catch {
       // ignore
@@ -744,18 +787,22 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/send', {
+      const payload = {
+        fromUsername: actorUsername,
+        toUsername: viewingStory.author,
+        text: `[Story Reply: "${viewingStory.caption.slice(0, 40)}"] ${storyReplyInput.trim()}`,
+        replyToStoryId: viewingStory.id,
+        disappearSeconds: 0,
+      };
+      const res = await safeFetchApiJson<any>('/api/naijachat/send', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          fromUsername: myUsername,
-          toUsername: viewingStory.author,
-          text: `[Story Reply: "${viewingStory.caption.slice(0, 40)}"] ${storyReplyInput.trim()}`,
-          replyToStoryId: viewingStory.id,
-          disappearSeconds: 0,
-        }),
+        body: JSON.stringify(payload),
       });
-      if (resp.ok) {
+      if (!res.apiAvailable) {
+        staticChatSend(actorUsername, payload);
+      }
+      if (!res.apiAvailable || res.ok) {
         onShowToast?.(`Reply delivered to @${viewingStory.author}`);
         setStoryReplyInput('');
         triggerSound?.('coin');
@@ -770,26 +817,27 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/profile', {
+      const patch = {
+        username: actorUsername,
+        displayName: editDisplayName.trim(),
+        bio: editBio.trim(),
+        avatarEmoji: editEmoji,
+        privacyMessages: editPrivacyMsg,
+        privacyStories: editPrivacyStory,
+      };
+      const res = await safeFetchApiJson<any>('/api/naijachat/profile', {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          username: myUsername,
-          displayName: editDisplayName.trim(),
-          bio: editBio.trim(),
-          avatarEmoji: editEmoji,
-          privacyMessages: editPrivacyMsg,
-          privacyStories: editPrivacyStory,
-        }),
+        body: JSON.stringify(patch),
       });
-      const data = await resp.json();
-      if (resp.ok) {
+      const data = res.apiAvailable ? res.data : staticUpdateChatProfile(actorUsername, patch);
+      if ((!res.apiAvailable || res.ok) && data?.profile) {
         setProfile(data.profile);
         onShowToast?.('Naija Chat profile updated!');
         triggerSound?.('success');
         loadState(true);
       } else {
-        onShowToast?.(data.error || 'Update failed.');
+        onShowToast?.(data?.error || 'Update failed.');
       }
     } finally {
       setBusyAction(false);
@@ -808,7 +856,7 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/plus', {
+      const res = await safeFetchApiJson<any>('/api/naijachat/plus', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -816,9 +864,9 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
           requestId: `ncp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast?.(data.error || 'Subscription failed.');
+      const data = res.apiAvailable ? res.data : staticSubscribeChatPlus(actorUsername, userProfile);
+      if ((res.apiAvailable && !res.ok) || !data?.success) {
+        onShowToast?.(data?.error || 'Subscription failed.');
         triggerSound?.('alert');
         return;
       }
@@ -851,13 +899,13 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
     setBusyAction(true);
     try {
       const headers = await getAuthBearerHeaders();
-      const resp = await fetch('/api/naijachat/plus/cancel', {
+      const res = await safeFetchApiJson<any>('/api/naijachat/plus/cancel', {
         method: 'POST',
         headers,
         body: JSON.stringify({ cancelled: cancel }),
       });
-      const data = await resp.json();
-      if (resp.ok) {
+      const data = res.apiAvailable ? res.data : staticCancelChatPlus(actorUsername, cancel);
+      if ((!res.apiAvailable || res.ok) && data?.success) {
         if (userProfile && onUpdateProfile) {
           onUpdateProfile({
             ...userProfile,
@@ -869,7 +917,7 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
         triggerSound?.('stamp');
         loadState(true);
       } else {
-        onShowToast?.(data.error || 'Could not update subscription preference.');
+        onShowToast?.(data?.error || 'Could not update subscription preference.');
       }
     } finally {
       setBusyAction(false);
@@ -878,12 +926,15 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
 
   const handleToggleBlock = async (targetUsername: string, currentlyBlocked: boolean) => {
     const headers = await getAuthBearerHeaders();
-    const resp = await fetch('/api/naijachat/block', {
+    const res = await safeFetchApiJson<any>('/api/naijachat/block', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ username: myUsername, targetUsername, block: !currentlyBlocked }),
+      body: JSON.stringify({ username: actorUsername, targetUsername, block: !currentlyBlocked }),
     });
-    if (resp.ok) {
+    if (!res.apiAvailable) {
+      staticToggleBlockChatUser(actorUsername, targetUsername, !currentlyBlocked);
+    }
+    if (!res.apiAvailable || res.ok) {
       onShowToast?.(!currentlyBlocked ? `Blocked @${targetUsername}` : `Unblocked @${targetUsername}`);
       if (!currentlyBlocked && activeDm === targetUsername) setActiveDm(null);
       loadState(true);
@@ -893,12 +944,12 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
   const handleSubmitReport = async () => {
     if (!reportTarget || !reportReason.trim()) return;
     const headers = await getAuthBearerHeaders();
-    const resp = await fetch('/api/naijachat/report', {
+    const res = await safeFetchApiJson<any>('/api/naijachat/report', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ username: myUsername, targetUsername: reportTarget, reason: reportReason.trim() }),
+      body: JSON.stringify({ username: actorUsername, targetUsername: reportTarget, reason: reportReason.trim() }),
     });
-    if (resp.ok) {
+    if (!res.apiAvailable || res.ok) {
       onShowToast?.(`Report submitted against @${reportTarget} to moderation.`);
       setReportTarget(null);
       setReportReason('');
@@ -1775,14 +1826,18 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
                   disabled={!isPlusActive}
                   onClick={async () => {
                     const headers = await getAuthBearerHeaders();
-                    await fetch('/api/naijachat/profile', {
+                    const patch = {
+                      username: actorUsername,
+                      plusCustom: { ...(profile?.plusCustom || {}), chatBackground: bgKey },
+                    };
+                    const res = await safeFetchApiJson<any>('/api/naijachat/profile', {
                       method: 'POST',
                       headers,
-                      body: JSON.stringify({
-                        username: myUsername,
-                        plusCustom: { ...(profile?.plusCustom || {}), chatBackground: bgKey },
-                      }),
+                      body: JSON.stringify(patch),
                     });
+                    if (!res.apiAvailable) {
+                      staticUpdateChatProfile(actorUsername, patch);
+                    }
                     onShowToast?.(`Applied ${info.label} chat theme!`);
                     loadState(true);
                   }}
@@ -1985,11 +2040,14 @@ export const NaijaChatApp: React.FC<NaijaChatAppProps> = ({
                   type="button"
                   onClick={async () => {
                     const headers = await getAuthBearerHeaders();
-                    await fetch('/api/naijachat/stories/react', {
+                    const res = await safeFetchApiJson<any>('/api/naijachat/stories/react', {
                       method: 'POST',
                       headers,
-                      body: JSON.stringify({ username: myUsername, storyId: viewingStory.id, emoji: em }),
+                      body: JSON.stringify({ username: actorUsername, storyId: viewingStory.id, emoji: em }),
                     });
+                    if (!res.apiAvailable) {
+                      staticReactChatStory(actorUsername, viewingStory.id, em);
+                    }
                     onShowToast?.(`Reacted ${em} to story!`);
                   }}
                   className="px-3 py-1.5 rounded-full bg-zinc-900 border border-zinc-700 text-sm cursor-pointer"

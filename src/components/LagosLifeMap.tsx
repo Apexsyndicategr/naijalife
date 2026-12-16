@@ -118,6 +118,11 @@ import {
 } from '../utils/streetEncounterEngine';
 import { joinSharedStreetEvent } from '../services/economyService';
 import { StreetEncounterOverlay } from './StreetEncounterOverlay';
+import {
+  safeFetchApiJson,
+  staticGetDealershipsState,
+  staticGetSchoolsState,
+} from '../utils/staticApiFallback';
 import { getEncounterPinAccent } from './map3d/streetEncounter3D';
 
 export interface LagosLifeMapProps {
@@ -427,13 +432,19 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     const loadWorldBusinesses = async () => {
       try {
         const [schRes, dlrRes] = await Promise.all([
-          fetch('/api/schools/state').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch('/api/dealerships/state').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          safeFetchApiJson<any>('/api/schools/state'),
+          safeFetchApiJson<any>('/api/dealerships/state'),
         ]);
         if (!active) return;
-        if (schRes?.schools) setPlayerSchools(schRes.schools);
-        if (dlrRes?.dealerships) setPlayerDealerships(dlrRes.dealerships);
-      } catch {}
+        const schData = schRes.apiAvailable && schRes.ok ? schRes.data : staticGetSchoolsState();
+        const dlrData = dlrRes.apiAvailable && dlrRes.ok ? dlrRes.data : staticGetDealershipsState();
+        if (schData?.schools) setPlayerSchools(schData.schools);
+        if (dlrData?.dealerships) setPlayerDealerships(dlrData.dealerships);
+      } catch {
+        if (!active) return;
+        setPlayerSchools(staticGetSchoolsState().schools || []);
+        setPlayerDealerships(staticGetDealershipsState().dealerships || []);
+      }
     };
     loadWorldBusinesses();
     const timer = setInterval(loadWorldBusinesses, 10000);
@@ -988,14 +999,11 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
 
     const fetchNepaStatus = async () => {
       try {
-        const res = await fetch('/api/nepa/grid');
-        if (res.ok) {
-          const data = await res.json();
-          if (data.grid) {
-            const lightStatus = resolveStateLight(data.grid);
-            if (lightStatus !== null) {
-              setNepaLightOn(lightStatus);
-            }
+        const res = await safeFetchApiJson<{ grid?: any }>('/api/nepa/grid');
+        if (res.ok && res.data?.grid) {
+          const lightStatus = resolveStateLight(res.data.grid);
+          if (lightStatus !== null) {
+            setNepaLightOn(lightStatus);
           }
         }
       } catch {}
