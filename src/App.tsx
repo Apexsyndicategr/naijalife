@@ -1128,7 +1128,10 @@ export default function App() {
   const currentAudioSrcRef = useRef<string>('');
   const currentBroadcastTrackIdRef = useRef<string>('');
   const broadcastObjectUrlRef = useRef<string>('');
-  const lastGlobalCounterRef = useRef<number>(1);
+  const lastGlobalCounterRef = useRef<number | null>(null);
+  const lastCloudSyncDigestRef = useRef<string>('');
+  const lastCloudSyncAtRef = useRef<number>(0);
+  const lastStatusCheckAtRef = useRef<number>(0);
   const [isMusicMuted, setIsMusicMuted] = useState<boolean>(false);
   const [isBroadcastPlaying, setIsBroadcastPlaying] = useState<boolean>(false);
   const [activeBroadcastTitle, setActiveBroadcastTitle] = useState<string>('');
@@ -1356,25 +1359,29 @@ export default function App() {
         const statusRes = await fetch('/api/global/status');
         if (statusRes.ok) {
           const statusData = await statusRes.json();
-          if (statusData.globalRefreshCounter && statusData.globalRefreshCounter !== lastGlobalCounterRef.current) {
-            lastGlobalCounterRef.current = statusData.globalRefreshCounter;
-            if (auth.currentUser && currentUser) {
-              const refreshed = await loadAuthenticatedCitizenSession(auth.currentUser);
-              if (refreshed.status === 'SUSPENDED') {
-                await logoutFirebaseUser().catch(() => {});
-                clearSession();
-                setCurrentUser(null);
-                setSuspendedNoticeReason(refreshed.reason);
-                showToast('Your account has been suspended by administration.');
-              } else if (refreshed.status === 'AUTHENTICATED') {
-                const normalized = ensureProfileWithMinorUnits(refreshed.profile);
-                saveSession(normalized);
-                setCurrentUser(normalized);
-                setWallet((w) => ({
-                  ...w,
-                  NGN: minorToMajorNumber(normalized.ngnKobo || '0'),
-                  CAD: minorToMajorNumber(normalized.cadCents || '0'),
-                }));
+          if (statusData.globalRefreshCounter) {
+            if (lastGlobalCounterRef.current === null) {
+              lastGlobalCounterRef.current = statusData.globalRefreshCounter;
+            } else if (statusData.globalRefreshCounter !== lastGlobalCounterRef.current) {
+              lastGlobalCounterRef.current = statusData.globalRefreshCounter;
+              if (auth.currentUser && currentUserUidRef.current) {
+                const refreshed = await loadAuthenticatedCitizenSession(auth.currentUser);
+                if (refreshed.status === 'SUSPENDED') {
+                  await logoutFirebaseUser().catch(() => {});
+                  clearSession();
+                  setCurrentUser(null);
+                  setSuspendedNoticeReason(refreshed.reason);
+                  showToast('Your account has been suspended by administration.');
+                } else if (refreshed.status === 'AUTHENTICATED') {
+                  const normalized = ensureProfileWithMinorUnits(refreshed.profile);
+                  saveSession(normalized);
+                  setCurrentUser(normalized);
+                  setWallet((w) => ({
+                    ...w,
+                    NGN: minorToMajorNumber(normalized.ngnKobo || '0'),
+                    CAD: minorToMajorNumber(normalized.cadCents || '0'),
+                  }));
+                }
               }
             }
           }
@@ -3293,9 +3300,37 @@ export default function App() {
     const uid = auth.currentUser?.uid || profileToSync?.uid || currentUser?.uid;
     if (!uid || !auth.currentUser || !auth.currentUser.emailVerified) return;
 
+    const targetProfile = profileToSync || currentUser;
+    const saveSnap = buildCloudSaveSnapshot();
+    const { savedAt: _sa, savedAtFormatted: _saf, ...stableSave } = saveSnap as any;
+    const digest = JSON.stringify({
+      uid,
+      ngnKobo: targetProfile?.ngnKobo,
+      cadCents: targetProfile?.cadCents,
+      savNgn: targetProfile?.savingsNgnKobo,
+      savCad: targetProfile?.savingsCadCents,
+      loc: targetProfile?.lastLocationStateId,
+      invLen: targetProfile?.inventory?.length || 0,
+      rcptLen: targetProfile?.receipts?.length || 0,
+      lapLen: targetProfile?.ownedLaptops?.length || 0,
+      docLen: targetProfile?.ownedDocuments?.length || 0,
+      stableSave,
+    });
+
+    const now = Date.now();
+    if (
+      !forceOverwrite &&
+      digest === lastCloudSyncDigestRef.current &&
+      now - lastCloudSyncAtRef.current < 300_000
+    ) {
+      return;
+    }
+    if (!forceOverwrite && now - lastCloudSyncAtRef.current < 15_000) {
+      return;
+    }
+
     setCloudSyncStatus('syncing');
     try {
-      const targetProfile = profileToSync || currentUser;
       if (targetProfile) {
         await syncProfileToCloud(uid, targetProfile);
       }
@@ -3306,12 +3341,14 @@ export default function App() {
 
       const result = await syncGameSaveToCloud({
         uid,
-        saveState: buildCloudSaveSnapshot(),
+        saveState: saveSnap,
         knownVersion,
-        clientUpdatedAtMs: Date.now(),
+        clientUpdatedAtMs: now,
       });
 
       if (result.status === 'SYNCED') {
+        lastCloudSyncDigestRef.current = digest;
+        lastCloudSyncAtRef.current = now;
         cloudSaveVersionRef.current = result.version;
         setSaveConflictData(null);
         setCloudSyncStatus('synced');
@@ -3752,14 +3789,17 @@ export default function App() {
     [restoreSavedState, addLog, showToast]
   );
 
-  // Firebase Auth Remember-Me Session Restoration Listener
+  const currentUserUidRef = useRef<string | undefined>(undefined);
+  currentUserUidRef.current = currentUser?.uid;
+
+  // Firebase Auth Remember-Me Session Restoration Listener (attaches once)
   useEffect(() => {
     const unsubscribe = subscribeToAuthState(async (fbUser) => {
       if (!fbUser) {
         setIsRestoringAuth(false);
         return;
       }
-      if (currentUser && currentUser.uid === fbUser.uid) {
+      if (currentUserUidRef.current && currentUserUidRef.current === fbUser.uid) {
         setIsRestoringAuth(false);
         return;
       }
@@ -3788,14 +3828,16 @@ export default function App() {
           const spawnState = getStateById(result.profile.spawnStateId);
           applyAuthenticatedSession(result.profile, spawnState, result.cloudSave);
         }
-      } catch {
-        // Fallback to manual login if offline or record missing
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('daily read quota')) {
+          showToast(err.message);
+        }
       } finally {
         setIsRestoringAuth(false);
       }
     });
     return () => unsubscribe();
-  }, [applyAuthenticatedSession, currentUser]);
+  }, [applyAuthenticatedSession, showToast]);
 
   const persistLatestUserState = useCallback(async () => {
     if (!currentUser) return;
@@ -4043,12 +4085,20 @@ export default function App() {
     return () => unsubInbox();
   }, [currentUser?.uid, showToast, addLog, triggerSound]);
 
-  // Periodic automatic cloud sync + real-time suspension enforcement + inbox sweep every 25 seconds
+  const persistLatestUserStateRef = useRef(persistLatestUserState);
+  persistLatestUserStateRef.current = persistLatestUserState;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
+  // Quota-friendly periodic cloud sync (every 2 min when dirty) + 5-min suspension check
   useEffect(() => {
-    if (!currentUser) return;
+    const uid = currentUser?.uid;
+    if (!uid) return;
     const interval = setInterval(async () => {
       try {
-        if (auth.currentUser) {
+        const now = Date.now();
+        if (auth.currentUser && now - lastStatusCheckAtRef.current >= 300_000) {
+          lastStatusCheckAtRef.current = now;
           const accSnap = await getDoc(doc(db, 'users', auth.currentUser.uid));
           if (accSnap.exists() && accSnap.data()?.accountStatus === 'suspended') {
             const reason = String(accSnap.data()?.suspensionReason || 'Your account was suspended by administration.');
@@ -4056,16 +4106,15 @@ export default function App() {
             clearSession();
             setCurrentUser(null);
             setSuspendedNoticeReason(reason);
-            showToast('Session ended: Account suspended by administration.');
+            showToastRef.current('Session ended: Account suspended by administration.');
             return;
           }
-          await claimPendingTransferInboxCredits(auth.currentUser.uid).catch(() => {});
         }
       } catch {}
-      persistLatestUserState();
-    }, 25000);
+      persistLatestUserStateRef.current();
+    }, 120_000);
     return () => clearInterval(interval);
-  }, [currentUser, persistLatestUserState, showToast]);
+  }, [currentUser?.uid]);
 
   const handleLogout = async () => {
     await persistLatestUserState();

@@ -377,7 +377,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'username', 'usernameLower', 'citizenName', 'firstName', 'lastName', 'walletAccountNumber',
               'spawnStateId', 'lastLocationStateId', 'currentCountry', 'migratedToNigeriaOriginalStateV1', 'immigrationStatus', 'travelHistory',
-              'phoneModel',
+              'phoneModel', 'socialClass', 'fatherRentSubsidyPct',
               'cashNaira', 'bankNaira', 'ngnKobo', 'loanBalanceNGN', 'savingsBalanceNGN', 'savingsNgnKobo',
               'cashUSD', 'cashGBP', 'cashEUR', 'bankCAD', 'cadCents', 'savingsCAD', 'savingsCadCents',
               'energy', 'hunger', 'thirst', 'health', 'happiness',

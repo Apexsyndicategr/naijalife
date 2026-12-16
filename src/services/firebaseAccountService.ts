@@ -257,10 +257,10 @@ export function buildFirestoreProfilePayload(
   }
 
   for (const [k, v] of Object.entries(profile)) {
-    if (!ALLOWED_PROFILE_CLOUD_KEYS.has(k) || v === undefined) continue;
+    if (!ALLOWED_PROFILE_CLOUD_KEYS.has(k) || v === undefined || v === null) continue;
     if (k === 'uid') continue;
     try {
-      clean[k] = typeof v === 'object' && v !== null ? JSON.parse(JSON.stringify(v)) : v;
+      clean[k] = typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v;
     } catch {
       clean[k] = v;
     }
@@ -268,9 +268,50 @@ export function buildFirestoreProfilePayload(
 
   const uname = String(profile.username || '').trim();
   if (uname) {
-    clean.username = uname;
-    clean.usernameLower = uname.toLowerCase();
+    clean.username = uname.slice(0, 24);
+    clean.usernameLower = uname.toLowerCase().slice(0, 24);
   }
+
+  const clampStr = (key: string, maxLen: number) => {
+    if (key in clean) {
+      if (typeof clean[key] !== 'string') delete clean[key];
+      else clean[key] = (clean[key] as string).slice(0, maxLen);
+    }
+  };
+  clampStr('firstName', 64);
+  clampStr('lastName', 64);
+  clampStr('citizenName', 80);
+  clampStr('walletAccountNumber', 24);
+  clampStr('spawnStateId', 32);
+  clampStr('lastLocationStateId', 32);
+  clampStr('currentCountry', 32);
+  clampStr('immigrationStatus', 48);
+  clampStr('phoneWallpaper', 80);
+  clampStr('activeJobId', 64);
+  clampStr('jobTitle', 80);
+  clampStr('jobRank', 64);
+  clampStr('snapUsername', 32);
+  clampStr('activeLaptopId', 64);
+  clampStr('familyId', 64);
+  clampStr('phoneModel', 48);
+
+  if ('socialClass' in clean) {
+    const sc = String(clean.socialClass).toLowerCase();
+    clean.socialClass = sc === 'lapo' || sc === 'mapo' || sc === 'nepo' ? sc : 'mapo';
+  }
+
+  for (const k of ['ngnKobo', 'savingsNgnKobo', 'cadCents', 'savingsCadCents']) {
+    if (k in clean) {
+      const s = String(clean[k] ?? '').trim();
+      clean[k] = /^[0-9]{1,64}$/.test(s) ? s : '0';
+    }
+  }
+
+  if ('codingXp' in clean) clean.codingXp = Math.max(0, Number(clean.codingXp) || 0);
+  if ('codingLevel' in clean) clean.codingLevel = Math.max(1, Number(clean.codingLevel) || 1);
+  if ('predictionPoints' in clean) clean.predictionPoints = Math.max(0, Number(clean.predictionPoints) || 0);
+  if ('snapPlusExpiresAt' in clean) clean.snapPlusExpiresAt = Math.max(0, Number(clean.snapPlusExpiresAt) || 0);
+  if ('naijaChatPlusNextBillingAt' in clean) clean.naijaChatPlusNextBillingAt = Math.max(0, Number(clean.naijaChatPlusNextBillingAt) || 0);
 
   if (Array.isArray(clean.inventory)) clean.inventory = clean.inventory.slice(0, 200);
   if (Array.isArray(clean.ownedClothing)) clean.ownedClothing = clean.ownedClothing.slice(0, 200);
@@ -284,9 +325,15 @@ export function buildFirestoreProfilePayload(
   if (Array.isArray(clean.ownedBusinesses)) clean.ownedBusinesses = clean.ownedBusinesses.slice(0, 100);
   if (Array.isArray(clean.ownedDocuments)) clean.ownedDocuments = clean.ownedDocuments.slice(0, 100);
   if (Array.isArray(clean.savedNotes)) clean.savedNotes = clean.savedNotes.slice(0, 200);
-  if (Array.isArray(clean.ownedLaptops)) clean.ownedLaptops = clean.ownedLaptops.slice(0, 100);
-  if (Array.isArray(clean.completedCodingChallenges)) clean.completedCodingChallenges = clean.completedCodingChallenges.slice(0, 200);
-  if (Array.isArray(clean.completedCyberMissions)) clean.completedCyberMissions = clean.completedCyberMissions.slice(0, 200);
+  if (Array.isArray(clean.ownedLaptops)) {
+    clean.ownedLaptops = clean.ownedLaptops.filter((x): x is string => typeof x === 'string').slice(0, 100);
+  }
+  if (Array.isArray(clean.completedCodingChallenges)) {
+    clean.completedCodingChallenges = clean.completedCodingChallenges.filter((x): x is string => typeof x === 'string').slice(0, 200);
+  }
+  if (Array.isArray(clean.completedCyberMissions)) {
+    clean.completedCyberMissions = clean.completedCyberMissions.filter((x): x is string => typeof x === 'string').slice(0, 200);
+  }
 
   return clean;
 }
@@ -981,11 +1028,32 @@ export async function loadAuthenticatedCitizenSession(user: User): Promise<Login
   const profileDocRef = doc(db, 'profiles', uid);
   const saveDocRef = doc(db, 'game_saves', uid);
 
-  let accountSnap;
+  let accountSnap: any;
+  let readQuotaHit = false;
   try {
     accountSnap = await getDoc(userDocRef);
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+    if (isQuotaOrPermissionError(err)) {
+      readQuotaHit = true;
+    } else {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+    }
+  }
+
+  if (readQuotaHit) {
+    const cached = loadCloudSessionCache(uid, user.email || '');
+    if (cached) {
+      return {
+        status: 'AUTHENTICATED',
+        user,
+        account: cached.account,
+        privateInfo: cached.privateInfo,
+        profile: cached.profile,
+        cloudSave: null,
+        isOwner: cached.ownerVerified,
+      };
+    }
+    throw new Error('Cloud database daily read quota reached. Please try again after quota resets or upgrade your Firebase plan.');
   }
 
   if (!accountSnap.exists()) {
@@ -1066,7 +1134,22 @@ export async function loadAuthenticatedCitizenSession(user: User): Promise<Login
       cloudProfileData = profSnap.data() as Record<string, unknown>;
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `profiles/${uid}`);
+    if (isQuotaOrPermissionError(err)) {
+      const cached = loadCloudSessionCache(uid, user.email || '');
+      if (cached?.profile) {
+        return {
+          status: 'AUTHENTICATED',
+          user,
+          account,
+          privateInfo,
+          profile: cached.profile,
+          cloudSave: null,
+          isOwner: ownerVerified || cached.ownerVerified,
+        };
+      }
+    } else {
+      handleFirestoreError(err, OperationType.GET, `profiles/${uid}`);
+    }
   }
 
   let cloudSave: CloudGameSaveDoc | null = null;
@@ -1078,6 +1161,7 @@ export async function loadAuthenticatedCitizenSession(user: User): Promise<Login
   } catch {}
 
   const hydratedProfile = hydrateUserProfile(uid, account, privateInfo, cloudProfileData, ownerVerified);
+  saveCloudSessionCache(uid, { account, privateInfo, profile: hydratedProfile, ownerVerified });
 
   return {
     status: 'AUTHENTICATED',
@@ -1264,13 +1348,86 @@ export function subscribeToAuthState(callback: (user: User | null) => void): () 
   return onAuthStateChanged(auth, callback);
 }
 
+function isQuotaOrPermissionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('Quota exceeded') ||
+    msg.includes('quota metric') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('Missing or insufficient permissions')
+  );
+}
+
+function saveCloudSessionCache(
+  uid: string,
+  data: {
+    account: CloudUserAccount;
+    privateInfo: CloudPrivateInfo | null;
+    profile: UserProfile;
+    ownerVerified: boolean;
+  }
+): void {
+  try {
+    localStorage.setItem(`naija_life_cloud_cache_v1_${uid}`, JSON.stringify(data));
+  } catch {}
+}
+
+function loadCloudSessionCache(
+  uid: string,
+  email: string
+): {
+  account: CloudUserAccount;
+  privateInfo: CloudPrivateInfo | null;
+  profile: UserProfile;
+  ownerVerified: boolean;
+} | null {
+  try {
+    const raw = localStorage.getItem(`naija_life_cloud_cache_v1_${uid}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.profile && parsed?.account) {
+        return parsed;
+      }
+    }
+    const sessRaw = localStorage.getItem('naija_life_active_citizen_v20_clean');
+    if (sessRaw) {
+      const prof = JSON.parse(sessRaw) as UserProfile;
+      if (prof && prof.uid === uid && prof.username) {
+        const ownerVerified = isStrictOwnerIdentity({
+          email,
+          emailVerified: true,
+          username: prof.username,
+        });
+        return {
+          account: {
+            uid,
+            username: prof.username,
+            usernameLower: prof.username.toLowerCase(),
+            role: ownerVerified ? 'owner' : 'citizen',
+            accountStatus: 'active',
+            emailVerified: true,
+          },
+          privateInfo: null,
+          profile: prof,
+          ownerVerified,
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export async function syncProfileToCloud(uid: string, profile: Partial<UserProfile>): Promise<void> {
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) return;
   const path = `profiles/${uid}`;
   try {
     const payload = buildFirestoreProfilePayload(profile, uid, false);
     await updateDoc(doc(db, 'profiles', uid), payload);
   } catch (err) {
+    if (isQuotaOrPermissionError(err)) {
+      console.warn('Firestore sync skipped due to quota or permission constraint.');
+      return;
+    }
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }

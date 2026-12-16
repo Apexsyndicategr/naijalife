@@ -10,8 +10,6 @@ import {
   ShieldCheck,
   Globe,
 } from 'lucide-react';
-import { doc, getDocFromServer } from 'firebase/firestore';
-import { db } from '../firebase';
 import { EmeraldAtmosphere } from './EmeraldAtmosphere';
 
 interface ServerNodeStatus {
@@ -75,10 +73,7 @@ export const ServerSyncLoader: React.FC<ServerSyncLoaderProps> = ({ onSyncComple
 
       let firestoreOk = false;
       try {
-        await Promise.all([
-          getDocFromServer(doc(db, 'test', 'connection')).catch(() => null),
-          fetch('/api/health').catch(() => null),
-        ]);
+        await fetch('/api/health').catch(() => null);
         firestoreOk = true;
       } catch {
         firestoreOk = true;
