@@ -181,6 +181,102 @@ export class CityBuildingBuilder {
     parent.add(frontMesh);
   }
 
+  private addAirportSignboard(
+    parent: THREE.Object3D,
+    labelText: string,
+    iataCode: string,
+    brandHex: string,
+    accentHex: string,
+    px: number,
+    py: number,
+    pz: number
+  ) {
+    if (typeof document === 'undefined') return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = brandHex || '#0369a1';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = accentHex || '#fbbf24';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, 504, 120);
+
+    const safeIata = (iataCode || 'INT').trim().slice(0, 4).toUpperCase();
+    ctx.fillStyle = accentHex || '#fbbf24';
+    ctx.font = '900 32px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`✈ ${safeIata} TERMINAL`, 256, 40);
+
+    const safeTitle = labelText.trim().slice(0, 24).toUpperCase();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+    ctx.fillText(safeTitle, 256, 88);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.disposableTextures.push(tex);
+
+    const signMat = new THREE.MeshBasicMaterial({ map: tex });
+    this.disposableMaterials.push(signMat);
+    const signGeo = new THREE.PlaneGeometry(5.4, 1.3);
+    this.disposableGeometries.push(signGeo);
+
+    this.addPart(parent, this.unitBox, this.mats.slateRoof, 5.6, 1.45, 0.24, px, py, pz - 0.08, false, false);
+    const frontMesh = new THREE.Mesh(signGeo, signMat);
+    frontMesh.position.set(px, py, pz + 0.06);
+    parent.add(frontMesh);
+  }
+
+  private addParkedAircraft3D(
+    parent: THREE.Object3D,
+    px: number,
+    pz: number,
+    brandMat: THREE.Material,
+    accentMat: THREE.Material,
+    shadows: boolean,
+    scale = 1
+  ) {
+    const jet = new THREE.Group();
+    jet.position.set(px, 0.42, pz);
+    jet.scale.set(scale, scale, scale);
+    const whiteFuse = this.getTintMat(0xf8fafc, 0.28, 0.22);
+    // Fuselage cylinder aligned on Z axis
+    const fuse = new THREE.Mesh(this.unitCyl, whiteFuse);
+    fuse.scale.set(0.26, 2.35, 0.26);
+    fuse.rotation.x = Math.PI / 2;
+    fuse.position.set(0, 0.35, 0);
+    fuse.castShadow = shadows;
+    jet.add(fuse);
+    // Nose cone & cockpit glass
+    const nose = new THREE.Mesh(this.unitCone, whiteFuse);
+    nose.scale.set(0.26, 0.52, 0.26);
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, 0.35, 1.42);
+    jet.add(nose);
+    this.addPart(jet, this.unitBox, this.mats.glassTower, 0.26, 0.14, 0.28, 0, 0.44, 1.05, false, false);
+    // Swept main wings
+    this.addPart(jet, this.unitBox, brandMat, 2.55, 0.07, 0.55, 0, 0.3, 0.05, shadows, false);
+    // Underwing twin jet engines
+    const engL = new THREE.Mesh(this.unitCyl, this.mats.bridgeSteel);
+    engL.scale.set(0.11, 0.42, 0.11);
+    engL.rotation.x = Math.PI / 2;
+    engL.position.set(-0.62, 0.18, 0.16);
+    jet.add(engL);
+    const engR = new THREE.Mesh(this.unitCyl, this.mats.bridgeSteel);
+    engR.scale.set(0.11, 0.42, 0.11);
+    engR.rotation.x = Math.PI / 2;
+    engR.position.set(0.62, 0.18, 0.16);
+    jet.add(engR);
+    // Tail stabilizers + airline vertical fin
+    this.addPart(jet, this.unitBox, accentMat, 0.95, 0.05, 0.3, 0, 0.38, -1.05, false, false);
+    this.addPart(jet, this.unitBox, brandMat, 0.08, 0.68, 0.45, 0, 0.72, -0.98, shadows, false);
+    parent.add(jet);
+  }
+
   public buildLandmarkPOI(
     loc: LocationPOI,
     options?: { isHome?: boolean; isCnTower?: boolean; stateId?: string; reduceShadows?: boolean }
@@ -561,11 +657,92 @@ export class CityBuildingBuilder {
       beaconLightMesh = this.addPart(archGroup, this.unitSphere, this.mats.skyAccent, 0.38, 0.38, 0.38, 2.8, 7.6, -1.6, false, false);
       topHeight = 7.8;
     } else if (s === 'airport') {
-      this.addPart(archGroup, this.unitBox, glassMat, 9.4, 3.2, 5.2, 0, 1.9, 0, shadows, true);
-      this.addPart(archGroup, this.unitBox, this.mats.skyAccent, 9.8, 0.4, 5.6, 0, 3.7, 0, shadows, true);
-      this.addPart(archGroup, this.unitCyl, wallMat, 1.0, 7.5, 1.0, 3.6, 4.0, -2.0, shadows, true);
-      this.addPart(archGroup, this.unitCyl, glassMat, 1.6, 1.3, 1.6, 3.6, 8.2, -2.0, shadows, true);
-      topHeight = 9.2;
+      const tier = loc.airportTier || 'domestic';
+      const isInternational = tier === 'international' || tier === 'major_international';
+      const isMajor = tier === 'major_international';
+      const brandHexStr = loc.airlineBrandColor || '#0284c7';
+      const accentHexStr = loc.airlineAccentColor || '#fbbf24';
+      const brandNum = parseInt(brandHexStr.replace('#', ''), 16) || 0x0284c7;
+      const accentNum = parseInt(accentHexStr.replace('#', ''), 16) || 0xfbbf24;
+      const brandMat = this.getTintMat(brandNum, 0.32, 0.26);
+      const airAccentMat = this.getTintMat(accentNum, 0.35, 0.3);
+      const isUnderConstruction = Boolean(loc.constructionCompletesAt && loc.constructionCompletesAt > Date.now());
+
+      // Airport tarmac & runway apron
+      this.addPart(archGroup, this.unitBox, this.mats.runway, 11.4, 0.16, 4.4, 0, 0.32, -2.55, false, true);
+      // White runway threshold & centerline paint markings
+      for (const rx of [-4.2, -2.4, -0.6, 1.2, 3.0]) {
+        this.addPart(archGroup, this.unitBox, this.mats.limestoneWall, 1.0, 0.04, 0.14, rx, 0.41, -3.95, false, false);
+      }
+
+      // Main Terminal Hall scaled by Airport Tier
+      const termW = isMajor ? 10.2 : isInternational ? 9.4 : tier === 'domestic' ? 8.2 : 6.6;
+      const termH = isMajor ? 4.4 : isInternational ? 3.8 : tier === 'domestic' ? 3.1 : 2.5;
+      const termD = isMajor ? 4.2 : 3.6;
+      this.addPart(archGroup, this.unitBox, wallMat, termW, termH, termD, -0.4, termH / 2 + 0.3, 1.6, shadows, true);
+      this.addPart(archGroup, this.unitBox, glassMat, termW - 0.8, termH * 0.62, termD + 0.12, -0.4, termH * 0.5 + 0.3, 1.6, false, false);
+      // Curved / cantilevered roof fascia in Airline Brand Color
+      this.addPart(archGroup, this.unitBox, brandMat, termW + 0.8, 0.48, termD + 1.0, -0.4, termH + 0.52, 1.6, shadows, true);
+      this.addPart(archGroup, this.unitBox, airAccentMat, termW + 0.85, 0.14, termD + 1.05, -0.4, termH + 0.8, 1.6, false, false);
+
+      // Boarding Jet Bridges extending airside toward parked fleet
+      const bridgeOffsets = isMajor ? [-3.4, -0.8, 1.8] : isInternational ? [-2.6, 0.8] : tier === 'domestic' ? [-1.0] : [];
+      for (const bx of bridgeOffsets) {
+        this.addPart(archGroup, this.unitBox, this.mats.bridgeSteel, 0.72, 0.75, 2.1, bx, 1.85, -0.9, shadows, true);
+        this.addPart(archGroup, this.unitBox, brandMat, 0.78, 0.18, 2.1, bx, 2.26, -0.9, false, false);
+      }
+
+      // Scaled ATC Control Tower + Radar Dome + Obstruction Beacon
+      const towerH = isMajor ? 10.6 : isInternational ? 9.2 : tier === 'domestic' ? 7.6 : 6.2;
+      const tx = 4.2;
+      const tz = 1.9;
+      this.addPart(archGroup, this.unitCyl, wallMat, 0.85, towerH, 0.85, tx, towerH / 2 + 0.3, tz, shadows, true);
+      this.addPart(archGroup, this.unitCyl, glassMat, 1.48, 1.25, 1.48, tx, towerH + 0.8, tz, shadows, true);
+      this.addPart(archGroup, this.unitCyl, brandMat, 1.62, 0.32, 1.62, tx, towerH + 1.55, tz, shadows, true);
+      if (isInternational) {
+        this.addPart(archGroup, this.unitSphere, this.mats.limestoneWall, 0.52, 0.52, 0.52, tx - 0.35, towerH + 1.95, tz, false, false);
+      }
+      beaconLightMesh = this.addPart(archGroup, this.unitSphere, this.mats.crimsonMetal, 0.28, 0.28, 0.28, tx + 0.4, towerH + 2.0, tz, false, false);
+
+      // Airline IATA Signboard above terminal entrance
+      this.addAirportSignboard(
+        archGroup,
+        loc.name,
+        loc.airportIata || 'AIR',
+        brandHexStr,
+        accentHexStr,
+        -0.4,
+        termH + 1.55,
+        3.65
+      );
+
+      // Render real parked aircraft from the player airline fleet (max 3 visible stands)
+      const parkedList = loc.parkedAircraftModels || [];
+      const standSlots = [-3.3, -0.6, 2.1];
+      const fleetVisualCount = Math.min(3, parkedList.length > 0 ? parkedList.length : isMajor ? 2 : isInternational ? 1 : 0);
+      for (let ai = 0; ai < fleetVisualCount; ai++) {
+        this.addParkedAircraft3D(
+          archGroup,
+          standSlots[ai],
+          -2.45,
+          brandMat,
+          airAccentMat,
+          shadows,
+          isMajor ? 0.92 : 0.82
+        );
+      }
+
+      // Construction Scaffolding & Crane if airport is currently under construction
+      if (isUnderConstruction) {
+        const craneMat = this.getTintMat(0xf59e0b, 0.25, 0.4);
+        for (const [cx, cz] of [[-4.8, -1.6], [4.6, -1.6], [-4.8, 3.6], [4.6, 3.6]]) {
+          this.addPart(archGroup, this.unitCyl, craneMat, 0.22, 6.8, 0.22, cx, 3.6, cz, shadows, false);
+        }
+        this.addPart(archGroup, this.unitBox, craneMat, 9.8, 0.26, 0.26, 0, 7.0, 3.6, shadows, false);
+        beaconLightMesh = this.addPart(archGroup, this.unitSphere, craneMat, 0.44, 0.44, 0.44, -4.8, 7.4, 3.6, false, false);
+      }
+
+      topHeight = towerH + 3.2;
     } else if (s === 'club') {
       const h = 4.5 + (idProf.seed % 2);
       const neonMat = this.getTintMat(0xa855f7, 0.3, 0.35);

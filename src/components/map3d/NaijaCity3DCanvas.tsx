@@ -225,7 +225,11 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
         const estH =
           loc.type === 'bank' || loc.type === 'hotel' || loc.type === 'techhub'
             ? 14
-            : loc.type === 'church' || loc.type === 'airport'
+            : loc.type === 'airport'
+            ? loc.airportTier === 'major_international' || loc.airportTier === 'international'
+              ? 14.5
+              : 11.5
+            : loc.type === 'church'
             ? 11
             : 8;
         items.push({
@@ -843,7 +847,7 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
                         return h ? ` (${h.starRating}★)` : '';
                       })()}
                     </span>
-                    {(isHovered || isHighlighted) && mk.loc.type !== 'airport' && (
+                    {(isHovered || isHighlighted) && (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-black font-black text-[9px] uppercase tracking-wider">
                         ENTER
                       </span>

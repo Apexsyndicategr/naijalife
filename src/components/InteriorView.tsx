@@ -34,10 +34,15 @@ import {
   Key,
   Calendar,
   Star,
+  Plane,
+  ShieldCheck,
+  Luggage,
+  Ticket,
 } from 'lucide-react';
 import {
   BankReceipt,
   CharacterAvatar,
+  FlightBooking,
   HotelBooking,
   HouseLayoutData,
   PlacedFurnitureItem,
@@ -70,6 +75,13 @@ import {
   formatReadableHotelDate,
   getGameTodayIsoDate,
 } from '../utils/hotelDates';
+import {
+  advancePlayerFlightBookingStage,
+  fetchMyFlightBookings,
+  fetchPublicAirlineWorld,
+  PublicAirlineWorldSnapshot,
+} from '../services/airlineService';
+import { PlayerFlightBookingApp } from './PlayerFlightBookingApp';
 import { applyWalletMutationToProfile } from '../utils/staticApiFallback';
 import {
   CLOTHING_SHOP_CATALOG,
@@ -107,8 +119,14 @@ export interface InteriorViewProps {
   onUpdateMoney?: (deltaNGN: number, deltaUSD?: number) => void;
   onUpdateUserProfile?: (updatedProfile: UserProfile) => void;
   onOpenPhoneApp?: (
-    app: 'bank' | 'jobs' | 'properties' | 'immigration' | 'my_school' | 'my_dealership' | 'hotels'
+    app: 'bank' | 'jobs' | 'properties' | 'immigration' | 'my_school' | 'my_dealership' | 'hotels' | 'flight' | 'my_airline'
   ) => void;
+  onBoardAirlineFlight?: (params: {
+    destStateId: string;
+    airlineName: string;
+    aircraftModel: string;
+    fareAlreadyPaid: number;
+  }) => void;
   onOpenLaptopOS?: () => void;
   onShowToast: (message: string) => void;
   triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
@@ -123,7 +141,9 @@ type ActiveModalType =
   | 'boutique'
   | 'salon'
   | 'bank'
-  | 'hotel_reception';
+  | 'hotel_reception'
+  | 'airport_desk'
+  | 'airport_gate';
 
 const DEFAULT_AVATAR: CharacterAvatar = {
   gender: 'male',
@@ -187,6 +207,7 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
   onUpdateMoney,
   onUpdateUserProfile,
   onOpenPhoneApp,
+  onBoardAirlineFlight,
   onOpenLaptopOS,
   onShowToast,
   triggerSound,
@@ -197,6 +218,7 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
   );
   const isHome = category === 'house';
   const isHotel = category === 'hotel';
+  const isAirport = category === 'airport';
   const hotelListing = useMemo(
     () => (isHotel ? findHotelListing(location.id, location.name) : null),
     [isHotel, location.id, location.name]
@@ -266,6 +288,84 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
     () => thisHotelBookings.filter((b) => b.status === 'UPCOMING'),
     [thisHotelBookings]
   );
+
+  // Airport Terminal Interior State
+  const [airportBookings, setAirportBookings] = useState<FlightBooking[]>([]);
+  const [airportWorld, setAirportWorld] = useState<PublicAirlineWorldSnapshot | null>(null);
+  const [isAirportLoading, setIsAirportLoading] = useState(false);
+  const [isAirportBusy, setIsAirportBusy] = useState(false);
+
+  const refreshAirportState = async () => {
+    if (!isAirport) return;
+    setIsAirportLoading(true);
+    try {
+      const [bks, world] = await Promise.all([
+        fetchMyFlightBookings(userProfile),
+        fetchPublicAirlineWorld(),
+      ]);
+      setAirportBookings(bks || []);
+      setAirportWorld(world);
+    } finally {
+      setIsAirportLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAirport) {
+      void refreshAirportState();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.id, isAirport]);
+
+  const activeDepartureTickets = useMemo(
+    () =>
+      airportBookings.filter(
+        (b) => b.status === 'BOOKED' || b.status === 'CHECKED_IN' || b.status === 'SECURITY_CLEARED'
+      ),
+    [airportBookings]
+  );
+
+  const handleAdvanceFlightStage = async (
+    booking: FlightBooking,
+    nextStatus: FlightBooking['status']
+  ): Promise<boolean> => {
+    setIsAirportBusy(true);
+    const matchingFlight = airportWorld?.flights.find((f) => f.id === booking.flightId);
+    const res = await advancePlayerFlightBookingStage(userProfile, {
+      bookingId: booking.id,
+      nextStatus,
+      airlineOwnerUid: matchingFlight?.ownerUid,
+    });
+    setIsAirportBusy(false);
+    if (!res?.success || !res?.booking) {
+      onShowToast(res?.error || 'Could not update boarding stage.');
+      triggerSound?.('alert');
+      return false;
+    }
+    setAirportBookings((prev) => prev.map((b) => (b.id === res.booking.id ? res.booking : b)));
+    return true;
+  };
+
+  const handleBoardFlightFromGate = async (booking: FlightBooking) => {
+    const ok = await handleAdvanceFlightStage(booking, 'BOARDED');
+    if (!ok) return;
+    setActiveModal(null);
+    onUpdateStats({ happiness: 8 });
+    const matchingFlight = airportWorld?.flights.find((f) => f.id === booking.flightId);
+    const aircraftModel = matchingFlight?.aircraftModel || 'Commercial Jet';
+    showActionBanner(
+      `🛫 Boarding ${booking.airlineName} (${booking.flightNumber}) to ${booking.destinationAirportName}!`
+    );
+    triggerSound?.('success');
+    if (onBoardAirlineFlight) {
+      onBoardAirlineFlight({
+        destStateId: booking.destinationStateId,
+        airlineName: booking.airlineName,
+        aircraftModel,
+        fareAlreadyPaid: 0,
+      });
+    }
+  };
 
   // Bank inside-building state
   const [bankRecipient, setBankRecipient] = useState('');
@@ -769,6 +869,76 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
         }
         return;
       }
+      case 'airport_checkin': {
+        setActiveModal('airport_desk');
+        void refreshAirportState();
+        triggerSound?.('stamp');
+        return;
+      }
+      case 'airport_security': {
+        const checkedIn = activeDepartureTickets.find((b) => b.status === 'CHECKED_IN');
+        if (checkedIn) {
+          const ok = await handleAdvanceFlightStage(checkedIn, 'SECURITY_CLEARED');
+          if (ok) {
+            onUpdateStats({ happiness: 6 });
+            showActionBanner(
+              `🛡️ Security screening cleared for ${checkedIn.flightNumber} (${checkedIn.ticketCode})! Proceed to Gate A1.`
+            );
+            triggerSound?.('success');
+          }
+          return;
+        }
+        const alreadyCleared = activeDepartureTickets.find((b) => b.status === 'SECURITY_CLEARED');
+        if (alreadyCleared) {
+          showActionBanner(
+            `✅ Boarding pass ${alreadyCleared.ticketCode} already security-cleared. Head straight to Gate A1!`
+          );
+          triggerSound?.('stamp');
+          return;
+        }
+        const bookedOnly = activeDepartureTickets.find((b) => b.status === 'BOOKED');
+        if (bookedOnly) {
+          setActiveModal('airport_desk');
+          onShowToast('Check in at the Airline Ticket Counter first before clearing security!');
+          triggerSound?.('alert');
+          return;
+        }
+        showActionBanner('🛂 Aviation Security Checkpoint verified. Book or check in a flight at the Ticket Counter.');
+        triggerSound?.('stamp');
+        return;
+      }
+      case 'airport_board_plane': {
+        setActiveModal('airport_gate');
+        void refreshAirportState();
+        triggerSound?.('stamp');
+        return;
+      }
+      case 'airport_baggage': {
+        const boarded = airportBookings.find((b) => b.status === 'BOARDED');
+        if (boarded) {
+          const ok = await handleAdvanceFlightStage(boarded, 'COMPLETED');
+          if (ok) {
+            onUpdateStats({ happiness: 18 });
+            showActionBanner(`🧳 Collected luggage from ${boarded.airlineName} carousel (+18 Joy)!`);
+            triggerSound?.('success');
+          }
+          return;
+        }
+        onUpdateStats({ happiness: 6 });
+        showActionBanner('🧳 Inspected baggage claim carousel & luggage conveyor (+6 Joy).');
+        triggerSound?.('coin');
+        return;
+      }
+      case 'airport_ops': {
+        if (onOpenPhoneApp) {
+          triggerSound?.('stamp');
+          onOpenPhoneApp('my_airline');
+          return;
+        }
+        showActionBanner('📡 Airport Control & Airline Operations Desk online.');
+        triggerSound?.('stamp');
+        return;
+      }
     }
   };
 
@@ -942,6 +1112,42 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
                 <Key className="w-3 h-3" />
                 <span>Front Desk</span>
               </button>
+            </div>
+          )}
+
+          {isAirport && (
+            <div className="hidden lg:flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 rounded-xl p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModal('airport_desk');
+                  void refreshAirportState();
+                }}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 cursor-pointer flex items-center gap-1"
+              >
+                <Ticket className="w-3.5 h-3.5" />
+                <span>Check-In & Tickets ({activeDepartureTickets.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModal('airport_gate');
+                  void refreshAirportState();
+                }}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 cursor-pointer flex items-center gap-1"
+              >
+                <Plane className="w-3.5 h-3.5" />
+                <span>Gate A1 Boarding</span>
+              </button>
+              {onOpenPhoneApp && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPhoneApp('my_airline')}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-800 hover:bg-zinc-700 text-amber-300 cursor-pointer"
+                >
+                  My Airline
+                </button>
+              )}
             </div>
           )}
 
@@ -1928,6 +2134,290 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
                   >
                     Visit Pool, Restaurant & Spa
                   </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 9. AIRPORT TICKET COUNTER & FLIGHT CHECK-IN MODAL */}
+      {activeModal === 'airport_desk' && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-zinc-950 border border-zinc-800 rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-zinc-800 pb-3 gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Ticket className="w-5 h-5 text-sky-400 shrink-0" />
+                  <h3 className="text-base font-black text-white">
+                    {location.name} — Airline Check-In & Ticket Counter
+                  </h3>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-1">
+                  Search citizen-owned airlines, purchase tickets, or check in before Security Screening.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {isAirportLoading ? (
+              <div className="p-6 text-center text-xs text-zinc-400">Loading passenger manifest...</div>
+            ) : activeDepartureTickets.length > 0 ? (
+              <div className="space-y-2.5">
+                <div className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Your Active Flight Tickets ({activeDepartureTickets.length})</span>
+                </div>
+                {activeDepartureTickets.map((tk) => (
+                  <div
+                    key={tk.id}
+                    className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-xs font-black text-white flex items-center gap-2">
+                        <span>{tk.airlineName} · {tk.flightNumber}</span>
+                        <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 font-mono text-[10px]">
+                          {tk.status.replace('_', ' ')}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">
+                        {tk.originIata} → {tk.destinationIata} · Seat {tk.seatNumber} ({tk.cabinClass})
+                      </div>
+                      <div className="text-[10px] font-mono text-amber-300 mt-0.5">
+                        Pass Code: {tk.ticketCode}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {tk.status === 'BOOKED' && (
+                        <button
+                          type="button"
+                          disabled={isAirportBusy}
+                          onClick={async () => {
+                            const ok = await handleAdvanceFlightStage(tk, 'CHECKED_IN');
+                            if (ok) {
+                              showActionBanner(
+                                `🎫 Checked in for ${tk.flightNumber} (Seat ${tk.seatNumber})! Walk through Security Arch next.`
+                              );
+                              triggerSound?.('success');
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                        >
+                          {isAirportBusy ? 'Checking In...' : 'Check In Now'}
+                        </button>
+                      )}
+                      {tk.status === 'CHECKED_IN' && (
+                        <button
+                          type="button"
+                          disabled={isAirportBusy}
+                          onClick={async () => {
+                            const ok = await handleAdvanceFlightStage(tk, 'SECURITY_CLEARED');
+                            if (ok) {
+                              showActionBanner(`🛡️ Cleared Security for ${tk.flightNumber}! Head to Gate A1.`);
+                              triggerSound?.('success');
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                        >
+                          Clear Security
+                        </button>
+                      )}
+                      {tk.status === 'SECURITY_CLEARED' && (
+                        <button
+                          type="button"
+                          disabled={isAirportBusy}
+                          onClick={() => handleBoardFlightFromGate(tk)}
+                          className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                        >
+                          Board Aircraft
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="border-t border-zinc-800 pt-3">
+              <div className="text-xs font-black uppercase tracking-wider text-zinc-300 mb-2">
+                Book Citizen Airline Tickets
+              </div>
+              <div className="h-[430px] rounded-2xl overflow-hidden border border-zinc-800">
+                <PlayerFlightBookingApp
+                  userProfile={userProfile}
+                  currentStateId={currentStateId || 'lagos'}
+                  moneyNGN={(userProfile?.cashNaira || 0) + (userProfile?.bankNaira || 0)}
+                  moneyCAD={userProfile?.bankCAD || 0}
+                  hasCanadaVisa={Boolean(
+                    userProfile?.immigrationStatus === 'CANADA_VISA_APPROVED' ||
+                      userProfile?.immigrationStatus === 'CANADA_RESIDENT' ||
+                      userProfile?.isOwner
+                  )}
+                  onUpdateUserProfile={(updated) => {
+                    onUpdateUserProfile?.(updated);
+                    void refreshAirportState();
+                  }}
+                  onBoardFlight={({ destState, airlineName, aircraftModel, fareAlreadyPaid, booking }) => {
+                    setActiveModal(null);
+                    if (booking) {
+                      void refreshAirportState();
+                    }
+                    onBoardAirlineFlight?.({
+                      destStateId: destState?.id || String(destState),
+                      airlineName,
+                      aircraftModel,
+                      fareAlreadyPaid,
+                    });
+                  }}
+                  onOpenMyAirline={() => {
+                    setActiveModal(null);
+                    onOpenPhoneApp?.('my_airline');
+                  }}
+                  onShowToast={onShowToast}
+                  triggerSound={triggerSound}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 10. AIRPORT GATE A1 DEPARTURES & BOARDING MODAL */}
+      {activeModal === 'airport_gate' && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xl bg-zinc-950 border border-zinc-800 rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-zinc-800 pb-3 gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Plane className="w-5 h-5 text-emerald-400 shrink-0" />
+                  <h3 className="text-base font-black text-white">
+                    {location.name} — Gate A1 & Departures Board
+                  </h3>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-1">
+                  Scan your boarding pass at Gate A1 to board player-operated scheduled flights.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {isAirportLoading ? (
+              <div className="p-6 text-center text-xs text-zinc-400">Syncing live gate departures...</div>
+            ) : (
+              <div className="space-y-4">
+                {/* Ready Boarding Passes */}
+                {activeDepartureTickets.length > 0 ? (
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Your Boarding Passes</span>
+                    </div>
+                    {activeDepartureTickets.map((tk) => (
+                      <div
+                        key={tk.id}
+                        className="p-3.5 rounded-xl bg-emerald-950/25 border border-emerald-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div>
+                          <div className="text-xs font-black text-white">
+                            {tk.airlineName} · {tk.flightNumber} ({tk.originIata} → {tk.destinationIata})
+                          </div>
+                          <div className="text-[11px] text-zinc-300 mt-0.5">
+                            {tk.originAirportName} → {tk.destinationAirportName} · Seat {tk.seatNumber} · Pass {tk.ticketCode}
+                          </div>
+                          <div className="text-[10px] font-mono text-amber-300 mt-0.5">
+                            Status: {tk.status.replace('_', ' ')}
+                          </div>
+                        </div>
+                        {tk.status === 'SECURITY_CLEARED' ? (
+                          <button
+                            type="button"
+                            disabled={isAirportBusy}
+                            onClick={() => handleBoardFlightFromGate(tk)}
+                            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black cursor-pointer shrink-0 disabled:opacity-50"
+                          >
+                            {isAirportBusy ? 'Boarding...' : 'Board Aircraft Now'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isAirportBusy}
+                            onClick={async () => {
+                              const next = tk.status === 'BOOKED' ? 'CHECKED_IN' : 'SECURITY_CLEARED';
+                              const ok = await handleAdvanceFlightStage(tk, next);
+                              if (ok) {
+                                showActionBanner(
+                                  next === 'CHECKED_IN'
+                                    ? `🎫 Checked in (${tk.flightNumber}). Tap again to clear security.`
+                                    : `🛡️ Security cleared! Ready to board ${tk.flightNumber}.`
+                                );
+                                triggerSound?.('success');
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-black cursor-pointer shrink-0 disabled:opacity-50"
+                          >
+                            {tk.status === 'BOOKED' ? '1. Check In' : '2. Clear Security'}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 text-center space-y-2">
+                    <Luggage className="w-6 h-6 text-zinc-500 mx-auto" />
+                    <div className="text-xs font-bold text-zinc-200">No Boarding Passes in Wallet</div>
+                    <p className="text-[11px] text-zinc-400">
+                      Visit the Check-In & Ticket Counter inside this terminal to purchase a ticket on a citizen-owned airline.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveModal('airport_desk')}
+                      className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-black cursor-pointer"
+                    >
+                      Open Ticket Counter
+                    </button>
+                  </div>
+                )}
+
+                {/* Live Scheduled Citizen Flights */}
+                <div className="space-y-2">
+                  <div className="text-xs font-black uppercase tracking-wider text-zinc-400">
+                    Scheduled Citizen Airline Departures ({airportWorld?.flights.length || 0})
+                  </div>
+                  {(airportWorld?.flights || []).slice(0, 6).map((fl) => (
+                    <div
+                      key={fl.id}
+                      className="p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-white">
+                          {fl.airlineLogo} {fl.airlineName} · {fl.flightNumber}
+                        </div>
+                        <div className="text-[10px] text-zinc-400">
+                          {fl.originIata} → {fl.destinationIata} · {fl.aircraftModel}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-700 font-mono text-[10px] text-emerald-300">
+                        {fl.status}
+                      </span>
+                    </div>
+                  ))}
+                  {(!airportWorld || airportWorld.flights.length === 0) && (
+                    <div className="p-3 rounded-xl bg-zinc-900/50 border border-zinc-800/80 text-[11px] text-zinc-400">
+                      No citizen-owned airlines have scheduled departures yet. Open <span className="text-amber-300 font-semibold">My Airline</span> to launch your own carrier and schedule routes!
+                    </div>
+                  )}
                 </div>
               </div>
             )}

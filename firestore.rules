@@ -386,6 +386,125 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWorldAirline(data, airlineId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerUsername', 'name', 'iataPrefix', 'logoIcon', 'brandColor',
+          'accentColor', 'description', 'country', 'headquartersStateId', 'headquartersLabel',
+          'currency', 'businessBalanceNGN', 'businessBalanceCAD', 'totalRevenueNGN', 'totalRevenueCAD',
+          'totalExpensesNGN', 'totalExpensesCAD', 'reputation', 'totalNpcPassengers', 'totalPlayerPassengers',
+          'ticketSalesPaused', 'lastPayrollWeekKey', 'cateringInventory', 'aircraft', 'employees',
+          'routes', 'ledger', 'reviews', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == airlineId
+        && isValidId(data.ownerUid)
+        && data.ownerUsername is string && data.ownerUsername.size() >= 1 && data.ownerUsername.size() <= 32
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.iataPrefix is string && data.iataPrefix.size() >= 2 && data.iataPrefix.size() <= 4
+        && data.logoIcon is string && data.logoIcon.size() >= 1 && data.logoIcon.size() <= 16
+        && data.brandColor is string && data.brandColor.size() <= 32
+        && data.accentColor is string && data.accentColor.size() <= 32
+        && data.description is string && data.description.size() <= 240
+        && (data.country == 'nigeria' || data.country == 'canada')
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && data.businessBalanceNGN is number && data.businessBalanceNGN >= 0
+        && data.businessBalanceCAD is number && data.businessBalanceCAD >= 0
+        && data.totalRevenueNGN is number && data.totalRevenueNGN >= 0
+        && data.totalRevenueCAD is number && data.totalRevenueCAD >= 0
+        && data.totalExpensesNGN is number && data.totalExpensesNGN >= 0
+        && data.totalExpensesCAD is number && data.totalExpensesCAD >= 0
+        && data.reputation is number && data.reputation >= 0 && data.reputation <= 100
+        && data.totalNpcPassengers is number && data.totalNpcPassengers >= 0
+        && data.totalPlayerPassengers is number && data.totalPlayerPassengers >= 0
+        && data.ticketSalesPaused is bool
+        && data.cateringInventory is map
+        && data.aircraft is list && data.aircraft.size() <= 80
+        && data.employees is list && data.employees.size() <= 150
+        && data.routes is list && data.routes.size() <= 120
+        && data.ledger is list && data.ledger.size() <= 300
+        && data.reviews is list && data.reviews.size() <= 120
+        && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorldAirport(data, airportId) {
+      return data.keys().hasAll([
+          'id', 'airlineId', 'airlineName', 'ownerUid', 'ownerUsername', 'name', 'iataCode',
+          'country', 'stateId', 'regionName', 'city', 'x', 'y', 'tier', 'runwayLengthM',
+          'gatesCount', 'currency', 'status', 'startedAt', 'completesAt', 'passengersHandled',
+          'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == airportId
+        && isValidId(data.airlineId)
+        && isValidId(data.ownerUid)
+        && data.ownerUsername is string && data.ownerUsername.size() >= 1 && data.ownerUsername.size() <= 32
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 96
+        && data.iataCode is string && data.iataCode.size() >= 3 && data.iataCode.size() <= 4
+        && (data.country == 'nigeria' || data.country == 'canada')
+        && data.stateId is string && data.stateId.size() >= 2 && data.stateId.size() <= 32
+        && data.x is number && data.y is number
+        && data.tier in ['regional', 'domestic', 'international', 'major_international']
+        && data.runwayLengthM is number && data.runwayLengthM >= 500
+        && data.gatesCount is number && data.gatesCount >= 1 && data.gatesCount <= 40
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && (data.status == 'UNDER_CONSTRUCTION' || data.status == 'OPERATIONAL')
+        && data.startedAt is number && data.completesAt is number
+        && data.passengersHandled is number && data.passengersHandled >= 0
+        && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAirlineFlight(data, flightId) {
+      return data.keys().hasAll([
+          'id', 'flightNumber', 'airlineId', 'airlineName', 'ownerUid', 'ownerUsername',
+          'originAirportId', 'originStateId', 'destinationStateId', 'aircraftModel', 'currency',
+          'cabinPricesNGN', 'cabinPricesCAD', 'cabinTotalSeats', 'cabinBookedSeats',
+          'npcBookedCount', 'playerBookedCount', 'departureTimestamp', 'arrivalTimestamp',
+          'status', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == flightId
+        && isValidId(data.airlineId)
+        && isValidId(data.ownerUid)
+        && data.flightNumber is string && data.flightNumber.size() >= 3 && data.flightNumber.size() <= 16
+        && data.airlineName is string && data.airlineName.size() >= 2 && data.airlineName.size() <= 80
+        && data.ownerUsername is string && data.ownerUsername.size() >= 1 && data.ownerUsername.size() <= 32
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && data.cabinPricesNGN is map
+        && data.cabinPricesCAD is map
+        && data.cabinTotalSeats is map
+        && data.cabinBookedSeats is map
+        && data.npcBookedCount is number && data.npcBookedCount >= 0
+        && data.playerBookedCount is number && data.playerBookedCount >= 0
+        && data.departureTimestamp is number && data.arrivalTimestamp is number
+        && data.status in ['SCHEDULED', 'BOARDING', 'DEPARTED', 'COMPLETED', 'CANCELLED']
+        && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFlightBooking(data, bookingId) {
+      return data.keys().hasAll([
+          'id', 'ticketCode', 'flightId', 'flightNumber', 'airlineId', 'airlineName',
+          'airlineOwnerUid', 'passengerType', 'passengerUid', 'passengerName',
+          'cabinClass', 'seatNumber', 'currency', 'farePaidMajor', 'originStateId',
+          'destinationStateId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == bookingId
+        && isValidId(data.flightId)
+        && isValidId(data.airlineId)
+        && data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 24
+        && (data.passengerType == 'player' || data.passengerType == 'npc')
+        && data.passengerUid is string && data.passengerUid.size() >= 1 && data.passengerUid.size() <= 128
+        && data.passengerName is string && data.passengerName.size() >= 1 && data.passengerName.size() <= 64
+        && data.cabinClass in ['economy', 'premium_economy', 'business', 'first_class']
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && data.farePaidMajor is number && data.farePaidMajor >= 0
+        && data.status in ['BOOKED', 'CHECKED_IN', 'SECURITY_CLEARED', 'BOARDED', 'COMPLETED', 'CANCELLED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Connection Validation Document (Boot-time health check)
     match /test/connection {
       allow get: if true;
@@ -851,6 +970,158 @@ service cloud.firestore {
         );
 
       allow delete: if isOwner() && isValidId(lockId);
+    }
+
+    // 18. /world_airlines/{airlineId} — Global Player-Owned Airlines (Strictly Zero NPC Airlines)
+    match /world_airlines/{airlineId} {
+      allow get: if isSignedIn() && isValidId(airlineId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isEmailVerified()
+        && isValidId(airlineId)
+        && isValidWorldAirline(incoming(), airlineId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isEmailVerified()
+        && isValidId(airlineId)
+        && isValidWorldAirline(incoming(), airlineId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().visibility == existing().visibility
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          existing().ownerUid == request.auth.uid ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'businessBalanceNGN', 'businessBalanceCAD', 'totalRevenueNGN', 'totalRevenueCAD',
+              'totalPlayerPassengers', 'reputation', 'serviceScore', 'reviews', 'ledger', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(airlineId) && (isOwner() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 19. /world_airports/{airportId} — Physical Player-Constructed Airports on 3D Map
+    match /world_airports/{airportId} {
+      allow get: if isSignedIn() && isValidId(airportId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isEmailVerified()
+        && isValidId(airportId)
+        && isValidWorldAirport(incoming(), airportId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isEmailVerified()
+        && isValidId(airportId)
+        && isValidWorldAirport(incoming(), airportId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().airlineId == existing().airlineId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().visibility == existing().visibility
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          existing().ownerUid == request.auth.uid ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['passengersHandled', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(airportId) && (isOwner() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 20. /airline_flights/{flightId} — Player-Owned Commercial Flight Schedules
+    match /airline_flights/{flightId} {
+      allow get: if isSignedIn() && isValidId(flightId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isEmailVerified()
+        && isValidId(flightId)
+        && isValidAirlineFlight(incoming(), flightId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isEmailVerified()
+        && isValidId(flightId)
+        && isValidAirlineFlight(incoming(), flightId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().airlineId == existing().airlineId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().visibility == existing().visibility
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          existing().ownerUid == request.auth.uid ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'cabinBookedSeats', 'playerBookedCount', 'npcBookedCount', 'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(flightId) && (isOwner() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 21. /flight_bookings/{bookingId} — Passenger Flight Tickets & Terminal Progression
+    match /flight_bookings/{bookingId} {
+      allow get: if isSignedIn()
+        && isValidId(bookingId)
+        && (existing().passengerUid == request.auth.uid || existing().airlineOwnerUid == request.auth.uid || isOwner());
+      allow list: if isSignedIn()
+        && (resource.data.passengerUid == request.auth.uid || resource.data.airlineOwnerUid == request.auth.uid || isOwner());
+
+      allow create: if isEmailVerified()
+        && isValidId(bookingId)
+        && isValidFlightBooking(incoming(), bookingId)
+        && !isSuspendedUser(request.auth.uid)
+        && (
+          incoming().passengerUid == request.auth.uid ||
+          (incoming().passengerType == 'npc' && incoming().airlineOwnerUid == request.auth.uid)
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isEmailVerified()
+        && isValidId(bookingId)
+        && isValidFlightBooking(incoming(), bookingId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().flightId == existing().flightId
+        && incoming().airlineId == existing().airlineId
+        && incoming().passengerUid == existing().passengerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          existing().passengerUid == request.auth.uid ||
+          existing().airlineOwnerUid == request.auth.uid
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewed', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(bookingId);
     }
   }
 }

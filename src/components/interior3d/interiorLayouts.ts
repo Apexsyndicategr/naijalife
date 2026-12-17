@@ -29,7 +29,8 @@ export type InteriorCategory =
   | 'petrol_station'
   | 'gym'
   | 'dealership'
-  | 'stadium';
+  | 'stadium'
+  | 'airport';
 
 export interface WallRect {
   x: number;
@@ -78,7 +79,12 @@ export interface InteractivePropSpec {
     | 'fuel_counter'
     | 'warehouse_shift'
     | 'showroom_car'
-    | 'open_laptop';
+    | 'open_laptop'
+    | 'airport_checkin'
+    | 'airport_security'
+    | 'airport_board_plane'
+    | 'airport_baggage'
+    | 'airport_ops';
   propMeshType:
     | 'door'
     | 'bed'
@@ -107,7 +113,11 @@ export interface InteractivePropSpec {
     | 'npc_attendant'
     | 'pool_deck'
     | 'spa_bed'
-    | 'elevator_door';
+    | 'elevator_door'
+    | 'xray_scanner'
+    | 'baggage_carousel'
+    | 'flight_board'
+    | 'parked_jet';
   x: number;
   z: number;
   rotationY?: number;
@@ -199,6 +209,8 @@ export function mapPoiTypeToInteriorCategory(poiType: POIType | string, name = '
       return 'gym';
     case 'dealership':
       return 'dealership';
+    case 'airport':
+      return 'airport';
     case 'stadium':
     case 'golf':
     case 'zoo':
@@ -1251,6 +1263,206 @@ export function buildInteriorBlueprint(params: {
         { name: 'Grand Lobby & Concierge', x: 0, z: 2.5 },
         { name: 'Front Desk Check-In', x: 0, z: -2.5 },
         { name: 'Suite Elevators & Amenities', x: 0, z: -6.0 },
+      ],
+    };
+  }
+
+  if (category === 'airport') {
+    return {
+      category: 'airport',
+      title: params.name,
+      zoneTag: 'TERMINAL CONCOURSE',
+      width: 22,
+      depth: 16,
+      spawnX: 0,
+      spawnZ: 6.1,
+      wallColorHex: 0xf1f5f9,
+      floorColorHex: 0xcbd5e1,
+      floorTileGrid: true,
+      walls: [
+        // Glass/Security partition separating Landside Check-in from Airside Boarding Gates (central walk-through)
+        { x: -6.6, z: 0.4, w: 8.8, d: 0.28, h: 2.2, color: 0x94a3b8 },
+        { x: 6.6, z: 0.4, w: 8.8, d: 0.28, h: 2.2, color: 0x94a3b8 },
+      ],
+      props: [
+        {
+          id: 'poi_exit',
+          label: 'Exit Terminal to City',
+          actionType: 'exit_door',
+          propMeshType: 'door',
+          x: 0,
+          z: 7.75,
+          w: 2.2,
+          d: 0.4,
+          collides: false,
+          roomName: 'Terminal Entrance',
+        },
+        {
+          id: 'apt_checkin_desk',
+          label: 'Airline Check-In & Ticket Counter',
+          actionType: 'airport_checkin',
+          propMeshType: 'counter_desk',
+          x: -5.8,
+          z: 3.4,
+          w: 4.6,
+          d: 1.3,
+          collides: true,
+          roomName: 'Check-In Hall',
+          accentHex: 0x0284c7,
+        },
+        {
+          id: 'apt_agent_checkin',
+          label: 'Ticketing & Check-In Agent',
+          actionType: 'airport_checkin',
+          propMeshType: 'npc_attendant',
+          x: -5.8,
+          z: 2.35,
+          rotationY: 0,
+          w: 0.9,
+          d: 0.9,
+          collides: false,
+          roomName: 'Check-In Hall',
+          accentHex: 0x0284c7,
+        },
+        {
+          id: 'apt_baggage_claim',
+          label: 'Baggage Claim Carousel (Collect Luggage)',
+          actionType: 'airport_baggage',
+          propMeshType: 'baggage_carousel',
+          x: 6.2,
+          z: 3.8,
+          w: 4.4,
+          d: 2.2,
+          collides: true,
+          roomName: 'Baggage Claim',
+          accentHex: 0xf59e0b,
+        },
+        {
+          id: 'apt_security_arch',
+          label: 'Security Screening & X-Ray Belt',
+          actionType: 'airport_security',
+          propMeshType: 'xray_scanner',
+          x: 0,
+          z: 0.4,
+          w: 3.6,
+          d: 1.6,
+          collides: false,
+          roomName: 'Security Checkpoint',
+          accentHex: 0x10b981,
+        },
+        {
+          id: 'apt_agent_security',
+          label: 'Aviation Security Officer',
+          actionType: 'airport_security',
+          propMeshType: 'npc_attendant',
+          x: 2.1,
+          z: 1.25,
+          rotationY: -0.5,
+          w: 0.9,
+          d: 0.9,
+          collides: false,
+          roomName: 'Security Checkpoint',
+          accentHex: 0x0f172a,
+        },
+        {
+          id: 'apt_flight_board',
+          label: 'Live Flight Departures Board',
+          actionType: 'airport_board_plane',
+          propMeshType: 'flight_board',
+          x: -4.4,
+          z: -2.6,
+          w: 3.4,
+          d: 0.65,
+          collides: true,
+          roomName: 'Departure Concourse',
+          accentHex: 0xf59e0b,
+        },
+        {
+          id: 'apt_boarding_gate',
+          label: 'Gate A1 Boarding Bridge → Aircraft',
+          actionType: 'airport_board_plane',
+          propMeshType: 'elevator_door',
+          x: 0,
+          z: -7.55,
+          w: 2.6,
+          d: 0.5,
+          collides: false,
+          roomName: 'Boarding Gate A1',
+          accentHex: 0x0284c7,
+        },
+        {
+          id: 'apt_agent_gate',
+          label: 'Gate Agent (Scan Boarding Pass)',
+          actionType: 'airport_board_plane',
+          propMeshType: 'npc_attendant',
+          x: -1.75,
+          z: -6.4,
+          rotationY: 0.35,
+          w: 0.9,
+          d: 0.9,
+          collides: false,
+          roomName: 'Boarding Gate A1',
+          accentHex: 0x0284c7,
+        },
+        {
+          id: 'apt_vip_lounge',
+          label: 'Executive Departure Lounge (+Rest)',
+          actionType: 'sit_sofa',
+          propMeshType: 'sofa',
+          x: -7.8,
+          z: -4.8,
+          w: 3.2,
+          d: 1.3,
+          collides: true,
+          roomName: 'VIP Lounge',
+          accentHex: 0xd97706,
+        },
+        {
+          id: 'apt_cafe',
+          label: 'Terminal Cafe & Refreshments',
+          actionType: 'order_food',
+          propMeshType: 'dining_table',
+          x: -8.0,
+          z: -2.0,
+          w: 1.8,
+          d: 1.8,
+          collides: true,
+          roomName: 'Departure Cafe',
+          accentHex: 0x10b981,
+        },
+        {
+          id: 'apt_ops_office',
+          label: 'Airport Control & Airline Management Desk',
+          actionType: 'airport_ops',
+          propMeshType: 'office_desk',
+          x: 7.4,
+          z: -3.2,
+          w: 2.8,
+          d: 1.3,
+          collides: true,
+          roomName: 'Airline Ops Office',
+          accentHex: 0x0ea5e9,
+        },
+        {
+          id: 'apt_window_jet',
+          label: 'Parked Airliner on Apron (Board via Gate A1)',
+          actionType: 'airport_board_plane',
+          propMeshType: 'parked_jet',
+          x: 4.8,
+          z: -6.4,
+          rotationY: -0.45,
+          w: 3.6,
+          d: 2.6,
+          collides: true,
+          roomName: 'Apron Stand 1',
+          accentHex: 0x0284c7,
+        },
+      ],
+      roomLabels: [
+        { name: 'Check-In & Ticketing', x: -5.8, z: 5.0 },
+        { name: 'Baggage Claim', x: 6.2, z: 5.4 },
+        { name: 'Security Screening', x: 0, z: 1.6 },
+        { name: 'Departure Concourse & Gate A1', x: 0, z: -4.4 },
       ],
     };
   }

@@ -698,6 +698,83 @@ function createPropMesh(spec: InteractivePropSpec, accentHex: number): THREE.Gro
     );
     indicator.position.set(0, 2.4, 0.18);
     g.add(frame, doorL, doorR, indicator);
+  } else if (t === 'xray_scanner') {
+    // Walk-through security arch + luggage conveyor belt & X-ray tunnel
+    const pillarL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.25, 0.52), chromeMat);
+    pillarL.position.set(-0.85, 1.125, 0);
+    const pillarR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.25, 0.52), chromeMat);
+    pillarR.position.set(0.85, 1.125, 0);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.34, 0.56), baseMat);
+    header.position.set(0, 2.2, 0);
+    const ledStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(1.4, 0.1, 0.6),
+      new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 0.9 })
+    );
+    ledStrip.position.set(0, 2.22, 0);
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.65, 2.0), darkMat);
+    belt.position.set(1.55, 0.325, 0);
+    const tunnel = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.72, 0.95), chromeMat);
+    tunnel.position.set(1.55, 0.98, 0);
+    const bag = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.54), goldMat);
+    bag.position.set(1.55, 0.78, 0.62);
+    g.add(pillarL, pillarR, header, ledStrip, belt, tunnel, bag);
+  } else if (t === 'baggage_carousel') {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(spec.w, 0.45, spec.d), chromeMat);
+    base.position.y = 0.225;
+    const track = new THREE.Mesh(new THREE.BoxGeometry(spec.w - 0.3, 0.12, spec.d - 0.3), darkMat);
+    track.position.y = 0.51;
+    const suitColors = [0x0284c7, 0xdc2626, 0xf59e0b];
+    for (let i = 0; i < 3; i++) {
+      const suit = new THREE.Mesh(
+        new THREE.BoxGeometry(0.58, 0.34, 0.42),
+        new THREE.MeshStandardMaterial({ color: suitColors[i], roughness: 0.4 })
+      );
+      suit.position.set(-1.2 + i * 1.2, 0.74, (i % 2 === 0 ? 0.38 : -0.38));
+      g.add(suit);
+    }
+    g.add(base, track);
+  } else if (t === 'flight_board') {
+    const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.35, 10), chromeMat);
+    postL.position.set(-spec.w / 2 + 0.3, 1.175, 0);
+    const postR = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.35, 10), chromeMat);
+    postR.position.set(spec.w / 2 - 0.3, 1.175, 0);
+    const screenFrame = new THREE.Mesh(new THREE.BoxGeometry(spec.w, 1.45, 0.18), darkMat);
+    screenFrame.position.set(0, 1.75, 0);
+    const boardMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.45,
+    });
+    const screenFace = new THREE.Mesh(new THREE.BoxGeometry(spec.w - 0.24, 1.2, 0.04), boardMat);
+    screenFace.position.set(0, 1.75, 0.09);
+    const tickerMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: 0.9,
+    });
+    for (let row = 0; row < 3; row++) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(spec.w - 0.6, 0.12, 0.05), tickerMat);
+      bar.position.set(0, 2.05 - row * 0.32, 0.11);
+      g.add(bar);
+    }
+    g.add(postL, postR, screenFrame, screenFace);
+  } else if (t === 'parked_jet') {
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.2 });
+    const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 2.9, 14), whiteMat);
+    fuse.rotation.x = Math.PI / 2;
+    fuse.position.set(0, 0.88, 0);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.72, 14), whiteMat);
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, 0.88, 1.8);
+    const cockpit = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.2, 0.36), glassMat);
+    cockpit.position.set(0, 1.08, 1.38);
+    const wings = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.1, 0.72), baseMat);
+    wings.position.set(0, 0.82, 0.05);
+    const tailH = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.08, 0.42), baseMat);
+    tailH.position.set(0, 0.95, -1.28);
+    const tailV = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.92, 0.58), baseMat);
+    tailV.position.set(0, 1.38, -1.22);
+    g.add(fuse, nose, cockpit, wings, tailH, tailV);
   } else if (t === 'npc_attendant') {
     // Ground stand disk; actual rigged 3D NPC employee avatar is spawned in scene setup
     const matDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.45, 0.04, 18), baseMat);
@@ -887,7 +964,11 @@ export const Interior3DCanvas: React.FC<Interior3DCanvasProps> = ({
       scene.add(propGroup);
 
       if (prop.propMeshType === 'npc_attendant') {
-        const isFemale = prop.id.includes('receptionist') || prop.id.includes('spa');
+        const isFemale =
+          prop.id.includes('receptionist') ||
+          prop.id.includes('spa') ||
+          prop.id.includes('agent_checkin') ||
+          prop.id.includes('agent_gate');
         const npcAvatar = createRiggedAvatar3D({
           gender: isFemale ? 'female' : 'male',
           skinTone: skinTones[idx % skinTones.length],

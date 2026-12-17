@@ -10,13 +10,40 @@
  */
 
 import {
+  AirlineCompany,
+  AirlineEmployee,
+  AirlineLedgerEntry,
+  AirlineReview,
+  AirlineRoute,
+  AirportTierId,
   BankReceipt,
+  CabinClassId,
+  CateringItemId,
+  FlightBooking,
+  FlightSchedule,
   HotelBooking,
   HotelRoomLock,
+  OwnedAircraft,
+  PlayerAirport,
   UserDocument,
   UserProfile,
   VehicleAsset,
 } from '../types/game';
+import {
+  AIRCRAFT_CATALOG,
+  AIRLINE_ESTABLISH_FEE_CAD,
+  AIRLINE_ESTABLISH_FEE_NGN,
+  AIRLINE_LOGOS,
+  AIRPORT_TIER_ORDER,
+  AIRPORT_TIER_SPECS,
+  calculateAviationDistanceKm,
+  CATERING_SUPPLY_CATALOG,
+  computeSuggestedRoutePrices,
+  DESTINATIONS_REGION_LIST,
+  generateApplicantPool,
+  NPC_PASSENGER_ARCHETYPES,
+  NPC_PASSENGER_NAMES,
+} from '../data/airlineCatalog';
 import { HOTELS_BY_ID } from '../data/hotelsCatalog';
 import {
   calculateNights,
@@ -2714,3 +2741,869 @@ export function staticCancelHotelBooking(profile: UserProfile | null | undefined
     receipt,
   };
 }
+
+// ============================================================================
+// 9. MY AIRLINE & PLAYER-OWNED FLIGHTS STATIC FALLBACK (ZERO NPC AIRLINES)
+// ============================================================================
+
+const STATIC_AIRLINE_STATE_KEY = 'nl_static_v1_airline_state';
+const STATIC_TURNAROUND_MS = 15 * 60 * 1000;
+let lastStaticAirlineNpcTickMs = 0;
+
+interface StaticAirlineStore {
+  airlines: AirlineCompany[];
+  airports: PlayerAirport[];
+  aircraft: OwnedAircraft[];
+  employees: AirlineEmployee[];
+  routes: AirlineRoute[];
+  flights: FlightSchedule[];
+  bookings: FlightBooking[];
+}
+
+function defaultStaticCatering(): Record<CateringItemId, number> {
+  return {
+    bottled_water: 0,
+    soft_drinks: 0,
+    light_snacks: 0,
+    sandwiches: 0,
+    standard_meals: 0,
+    special_meals: 0,
+    vip_meals: 0,
+  };
+}
+
+function getWatSundayKeyClient(nowMs: number = Date.now()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Lagos',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(nowMs));
+  const y = Number(parts.find((p) => p.type === 'year')?.value || 2026);
+  const m = Number(parts.find((p) => p.type === 'month')?.value || 1);
+  const d = Number(parts.find((p) => p.type === 'day')?.value || 1);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - dt.getUTCDay());
+  return dt.toISOString().slice(0, 10);
+}
+
+function isRealStaticCitizen(entity: { ownerUid?: string; ownerUsername?: string; id?: string } | null | undefined): boolean {
+  if (!entity || !entity.id || !entity.ownerUid) return false;
+  const uid = String(entity.ownerUid);
+  const uname = String(entity.ownerUsername || '').toLowerCase();
+  return !uid.startsWith('npc_') && uid !== 'guest' && !uname.startsWith('npc_');
+}
+
+function getStaticAirlineStore(): StaticAirlineStore {
+  const raw = lsRead<StaticAirlineStore>(STATIC_AIRLINE_STATE_KEY, {
+    airlines: [],
+    airports: [],
+    aircraft: [],
+    employees: [],
+    routes: [],
+    flights: [],
+    bookings: [],
+  });
+  return {
+    airlines: (raw.airlines || []).filter(isRealStaticCitizen),
+    airports: (raw.airports || []).filter(isRealStaticCitizen),
+    aircraft: raw.aircraft || [],
+    employees: raw.employees || [],
+    routes: raw.routes || [],
+    flights: raw.flights || [],
+    bookings: raw.bookings || [],
+  };
+}
+
+function pushStaticLedger(airline: AirlineCompany, entry: Omit<AirlineLedgerEntry, 'id' | 'createdAt'>) {
+  const item: AirlineLedgerEntry = {
+    id: `al_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+    ...entry,
+  };
+  airline.ledger = [item, ...(airline.ledger || [])].slice(0, 200);
+  if (entry.type === 'credit' && (entry.category === 'ticket_npc' || entry.category === 'ticket_player')) {
+    if (entry.currency === 'CAD') airline.totalRevenueCAD += entry.amountMajor;
+    else airline.totalRevenueNGN += entry.amountMajor;
+  } else if (entry.type === 'debit' && entry.category !== 'withdrawal') {
+    if (entry.currency === 'CAD') airline.totalExpensesCAD += entry.amountMajor;
+    else airline.totalExpensesNGN += entry.amountMajor;
+  }
+}
+
+function debitStaticAirlineBal(airline: AirlineCompany, cur: 'NGN' | 'CAD', amt: number): boolean {
+  if (cur === 'CAD') {
+    if (airline.businessBalanceCAD < amt) return false;
+    airline.businessBalanceCAD = Math.round((airline.businessBalanceCAD - amt) * 100) / 100;
+    return true;
+  }
+  if (airline.businessBalanceNGN < amt) return false;
+  airline.businessBalanceNGN = Math.round(airline.businessBalanceNGN - amt);
+  return true;
+}
+
+function creditStaticAirlineBal(airline: AirlineCompany, cur: 'NGN' | 'CAD', amt: number) {
+  if (cur === 'CAD') airline.businessBalanceCAD = Math.round((airline.businessBalanceCAD + amt) * 100) / 100;
+  else airline.businessBalanceNGN = Math.round(airline.businessBalanceNGN + amt);
+}
+
+function refreshStaticAirlineLifecycle(store: StaticAirlineStore): StaticAirlineStore {
+  const now = Date.now();
+  let dirty = false;
+
+  for (const apt of store.airports) {
+    if (apt.status === 'UNDER_CONSTRUCTION' && apt.completesAt <= now) {
+      apt.status = 'OPERATIONAL';
+      apt.updatedAt = new Date().toISOString();
+      dirty = true;
+    }
+  }
+
+  // Idempotent Weekly Sunday WAT Payroll
+  const sundayKey = getWatSundayKeyClient(now);
+  for (const airline of store.airlines) {
+    if (airline.lastPayrollWeekKey !== sundayKey) {
+      const staff = store.employees.filter((e) => e.airlineId === airline.id);
+      const totalDue = staff.reduce((acc, s) => acc + s.weeklySalaryMajor, 0);
+      const cur = airline.currency;
+      const nowIso = new Date().toISOString();
+      if (staff.length === 0) {
+        airline.lastPayrollWeekKey = sundayKey;
+        dirty = true;
+      } else if (debitStaticAirlineBal(airline, cur, totalDue)) {
+        for (const emp of staff) {
+          emp.salaryStatus = 'PAID';
+          emp.totalPaidMajor += emp.weeklySalaryMajor;
+          emp.lastPaidAt = nowIso;
+          emp.paymentHistory = [
+            { id: `pay_${now}_${emp.id.slice(-4)}`, weekKey: sundayKey, amountMajor: emp.weeklySalaryMajor, currency: cur, status: 'PAID' as const, paidAt: nowIso },
+            ...(emp.paymentHistory || []),
+          ].slice(0, 20);
+        }
+        airline.lastPayrollWeekKey = sundayKey;
+        pushStaticLedger(airline, {
+          type: 'debit',
+          category: 'payroll',
+          title: `Sunday Payroll (${sundayKey}): ${staff.length} Staff Paid`,
+          currency: cur,
+          amountMajor: totalDue,
+          actorUsername: 'SYSTEM_WAT_PAYROLL',
+        });
+        dirty = true;
+      } else {
+        let owed = 0;
+        for (const emp of staff) {
+          emp.salaryStatus = 'UNPAID';
+          emp.unpaidWeeksCount += 1;
+          emp.owedAmountMajor += emp.weeklySalaryMajor;
+          owed += emp.weeklySalaryMajor;
+          emp.paymentHistory = [
+            { id: `pay_un_${now}_${emp.id.slice(-4)}`, weekKey: sundayKey, amountMajor: emp.weeklySalaryMajor, currency: cur, status: 'UNPAID' as const, paidAt: nowIso },
+            ...(emp.paymentHistory || []),
+          ].slice(0, 20);
+        }
+        airline.lastPayrollWeekKey = sundayKey;
+        airline.unpaidPayrollTotalNGN += cur === 'NGN' ? owed : 0;
+        airline.unpaidPayrollTotalCAD += cur === 'CAD' ? owed : 0;
+        airline.ticketSalesPaused = true;
+        airline.reputation = Math.max(20, airline.reputation - 5);
+        dirty = true;
+      }
+    }
+  }
+
+  for (const fl of store.flights) {
+    if (fl.status === 'SCHEDULED' && now >= fl.departureTimestamp - 15 * 60 * 1000 && now < fl.departureTimestamp) {
+      fl.status = 'BOARDING';
+      dirty = true;
+    }
+    if ((fl.status === 'SCHEDULED' || fl.status === 'BOARDING') && now >= fl.departureTimestamp && now < fl.arrivalTimestamp) {
+      fl.status = 'DEPARTED';
+      dirty = true;
+    }
+    if ((fl.status === 'SCHEDULED' || fl.status === 'BOARDING' || fl.status === 'DEPARTED') && now >= fl.arrivalTimestamp) {
+      fl.status = 'COMPLETED';
+      const ac = store.aircraft.find((a) => a.id === fl.aircraftId);
+      if (ac) {
+        ac.flightHours += Math.max(1, Math.round((fl.flightDurationMinutes / 60) * 10) / 10);
+        ac.conditionPct = Math.max(25, Math.round(ac.conditionPct - 2.5));
+        ac.status = ac.conditionPct < 45 ? 'MAINTENANCE_REQUIRED' : 'AVAILABLE';
+      }
+      for (const emp of store.employees) {
+        if (emp.assignedFlightId === fl.id) {
+          emp.assignedFlightId = null;
+          emp.status = emp.assignedAirportId ? 'ASSIGNED' : 'AVAILABLE';
+        }
+      }
+      dirty = true;
+    }
+  }
+
+  if (now - lastStaticAirlineNpcTickMs >= 22000) {
+    lastStaticAirlineNpcTickMs = now;
+    for (const fl of store.flights) {
+      if (fl.status !== 'SCHEDULED' && fl.status !== 'BOARDING') continue;
+      const airline = store.airlines.find((a) => a.id === fl.airlineId);
+      if (!airline || airline.ticketSalesPaused) continue;
+      for (const cab of ['economy', 'premium_economy', 'business', 'first_class'] as CabinClassId[]) {
+        const cap = fl.cabinTotalSeats[cab] || 0;
+        const booked = fl.cabinBookedSeats[cab] || 0;
+        const rem = cap - booked;
+        if (rem <= 0) continue;
+        const baseP = fl.currency === 'CAD' ? fl.cabinPricesCAD[cab] : fl.cabinPricesNGN[cab];
+        const effP = Math.max(1, Math.round(baseP * (1 - (fl.promoDiscountPct || 0) / 100)));
+        const take = Math.min(rem, Math.max(1, Math.round(rem * 0.2)));
+        fl.cabinBookedSeats[cab] += take;
+        fl.npcBookedCount += take;
+        airline.totalNpcPassengers += take;
+        const rev = effP * take;
+        creditStaticAirlineBal(airline, fl.currency, rev);
+        pushStaticLedger(airline, {
+          type: 'credit',
+          category: 'ticket_npc',
+          title: `NPC Demand: ${take} ${cab.replace('_', ' ')} (${fl.flightNumber})`,
+          currency: fl.currency,
+          amountMajor: rev,
+          actorUsername: `${NPC_PASSENGER_ARCHETYPES[Math.floor(Math.random() * NPC_PASSENGER_ARCHETYPES.length)].archetype} Traveler`,
+        });
+        dirty = true;
+      }
+    }
+  }
+
+  if (dirty) lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return store;
+}
+
+export function staticGetAirlinePublicWorld() {
+  const store = refreshStaticAirlineLifecycle(getStaticAirlineStore());
+  return {
+    success: true,
+    airlines: store.airlines,
+    airports: store.airports,
+    aircraft: store.aircraft,
+    routes: store.routes.filter((r) => r.isActive),
+    flights: store.flights.filter((f) => f.status !== 'CANCELLED'),
+  };
+}
+
+export function staticGetMyAirlineState(profile: UserProfile | null | undefined) {
+  const store = refreshStaticAirlineLifecycle(getStaticAirlineStore());
+  const uid = profile?.uid || userKey(profile);
+  const airline = store.airlines.find((a) => a.ownerUid === uid) || null;
+  return {
+    success: true,
+    airline,
+    airports: airline ? store.airports.filter((a) => a.airlineId === airline.id) : [],
+    aircraft: airline ? store.aircraft.filter((a) => a.airlineId === airline.id) : [],
+    employees: airline ? store.employees.filter((e) => e.airlineId === airline.id) : [],
+    routes: airline ? store.routes.filter((r) => r.airlineId === airline.id) : [],
+    flights: airline ? store.flights.filter((f) => f.airlineId === airline.id) : [],
+    bookings: airline ? store.bookings.filter((b) => b.airlineId === airline.id) : [],
+    worldAirlines: store.airlines,
+    worldAirports: store.airports,
+    nextSundayKey: getWatSundayKeyClient(),
+  };
+}
+
+export function staticGetMyFlightBookings(profile: UserProfile | null | undefined) {
+  const store = refreshStaticAirlineLifecycle(getStaticAirlineStore());
+  const uid = profile?.uid || userKey(profile);
+  return {
+    success: true,
+    bookings: store.bookings.filter((b) => b.passengerUid === uid),
+  };
+}
+
+export function staticEstablishAirline(profile: UserProfile | null | undefined, params: any) {
+  const uid = profile?.uid || userKey(profile);
+  if (!uid || uid === 'guest') return { success: false, error: 'Sign in with a citizen account to establish an airline.' };
+  const store = getStaticAirlineStore();
+  if (store.airlines.some((a) => a.ownerUid === uid)) return { success: false, error: 'You already own an airline corporation.' };
+  const cleanName = String(params.name || '').trim().slice(0, 72);
+  const cleanIata = String(params.iataPrefix || 'NJA').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 3) || 'NJA';
+  if (cleanName.length < 2) return { success: false, error: 'Airline name must be at least 2 characters.' };
+  if (store.airlines.some((a) => a.name.toLowerCase() === cleanName.toLowerCase())) {
+    return { success: false, error: `Airline "${cleanName}" already exists.` };
+  }
+  const currency: 'NGN' | 'CAD' = params.currency === 'CAD' ? 'CAD' : 'NGN';
+  const fee = currency === 'CAD' ? AIRLINE_ESTABLISH_FEE_CAD : AIRLINE_ESTABLISH_FEE_NGN;
+  const debit = applyWalletMutationToProfile(profile, {
+    currency,
+    deltaMajor: -fee,
+    title: `Established Airline: ${cleanName} (${cleanIata})`,
+    category: 'airline',
+  });
+  if (!debit.ok) return { success: false, error: debit.error };
+
+  const hq = DESTINATIONS_REGION_LIST.find((d) => d.stateId === params.headquartersStateId) || DESTINATIONS_REGION_LIST[0];
+  const nowIso = new Date().toISOString();
+  const airline: AirlineCompany = {
+    id: `air_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ownerUid: uid,
+    ownerUsername: profile?.username || 'founder',
+    name: cleanName,
+    iataPrefix: cleanIata,
+    logoIcon: AIRLINE_LOGOS.some((l) => l.icon === params.logoIcon) ? params.logoIcon : '✈️',
+    brandColor: params.brandColor || '#0284c7',
+    accentColor: params.accentColor || '#fbbf44',
+    description: String(params.description || 'Citizen-owned commercial carrier.').slice(0, 220),
+    country: params.country === 'canada' ? 'canada' : 'nigeria',
+    headquartersStateId: hq.stateId,
+    headquartersLabel: `${hq.city}, ${hq.regionName}`,
+    currency,
+    businessBalanceNGN: 0,
+    businessBalanceCAD: 0,
+    totalRevenueNGN: 0,
+    totalRevenueCAD: 0,
+    totalExpensesNGN: currency === 'NGN' ? fee : 0,
+    totalExpensesCAD: currency === 'CAD' ? fee : 0,
+    reputation: 72,
+    safetyScore: 95,
+    serviceScore: 80,
+    totalNpcPassengers: 0,
+    totalPlayerPassengers: 0,
+    isSuspendedOperations: false,
+    ticketSalesPaused: false,
+    lastPayrollWeekKey: getWatSundayKeyClient(),
+    unpaidPayrollTotalNGN: 0,
+    unpaidPayrollTotalCAD: 0,
+    cateringInventory: defaultStaticCatering(),
+    payrollHistory: [],
+    ledger: [{
+      id: `al_${Date.now()}`,
+      type: 'debit',
+      category: 'establishment',
+      title: `Air Operator Certificate (${cleanIata})`,
+      currency,
+      amountMajor: fee,
+      createdAt: nowIso,
+      actorUsername: profile?.username,
+    }],
+    notifications: [],
+    reviews: [],
+    visibility: 'public',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    updatedAtMs: Date.now(),
+  };
+  store.airlines.unshift(airline);
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airline, account: debit.account };
+}
+
+export function staticTransferAirlineFunds(profile: UserProfile | null | undefined, params: { direction: 'DEPOSIT' | 'WITHDRAW'; amountMajor: number; currency: 'NGN' | 'CAD' }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  if (!airline) return { success: false, error: 'Airline not found.' };
+  const amt = Math.round(Number(params.amountMajor) || 0);
+  if (amt <= 0) return { success: false, error: 'Invalid amount.' };
+  if (params.direction === 'DEPOSIT') {
+    const debit = applyWalletMutationToProfile(profile, {
+      currency: params.currency,
+      deltaMajor: -amt,
+      title: `Capital Deposit -> ${airline.name}`,
+      category: 'airline',
+    });
+    if (!debit.ok) return { success: false, error: debit.error };
+    creditStaticAirlineBal(airline, params.currency, amt);
+    pushStaticLedger(airline, { type: 'credit', category: 'deposit', title: 'Owner Capital Deposit', currency: params.currency, amountMajor: amt });
+    lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+    return { success: true, airline, account: debit.account };
+  }
+  if (!debitStaticAirlineBal(airline, params.currency, amt)) return { success: false, error: 'Insufficient airline balance.' };
+  const credit = applyWalletMutationToProfile(profile, {
+    currency: params.currency,
+    deltaMajor: amt,
+    title: `Dividend <- ${airline.name}`,
+    category: 'airline',
+  });
+  pushStaticLedger(airline, { type: 'debit', category: 'withdrawal', title: 'Owner Dividend Withdrawal', currency: params.currency, amountMajor: amt });
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airline, account: credit.ok ? credit.account : undefined };
+}
+
+export function staticBuildAirport(profile: UserProfile | null | undefined, params: any) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  if (!airline) return { success: false, error: 'Establish an airline first.' };
+  const spec = AIRPORT_TIER_SPECS[params.tier as AirportTierId];
+  if (!spec) return { success: false, error: 'Invalid airport tier.' };
+  const cleanName = String(params.name || '').trim().slice(0, 90);
+  const cleanIata = String(params.iataCode || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 3);
+  if (cleanName.length < 3 || cleanIata.length < 3) return { success: false, error: 'Provide airport name & 3-letter IATA code.' };
+  if (store.airports.some((a) => a.iataCode.toUpperCase() === cleanIata)) return { success: false, error: `IATA "${cleanIata}" is taken.` };
+  const cur = airline.currency;
+  const cost = cur === 'CAD' ? spec.costCAD : spec.costNGN;
+  if (!debitStaticAirlineBal(airline, cur, cost)) return { success: false, error: `Insufficient airline funds (${cur} ${cost.toLocaleString()}).` };
+  const normState = String(params.stateId || 'lagos').toLowerCase();
+  const region = DESTINATIONS_REGION_LIST.find((d) => d.stateId === normState);
+  const now = Date.now();
+  const nowIso = new Date().toISOString();
+  const airport: PlayerAirport = {
+    id: `apt_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    airlineId: airline.id,
+    airlineName: airline.name,
+    airlineLogo: airline.logoIcon,
+    brandColor: airline.brandColor,
+    accentColor: airline.accentColor,
+    ownerUid: uid,
+    ownerUsername: airline.ownerUsername,
+    name: cleanName,
+    iataCode: cleanIata,
+    country: params.country === 'canada' ? 'canada' : 'nigeria',
+    stateId: normState,
+    regionName: region?.regionName || normState,
+    city: String(params.city || region?.city || normState),
+    x: Math.max(12, Math.min(88, Math.round(Number(params.x) || 50))),
+    y: Math.max(14, Math.min(86, Math.round(Number(params.y) || 50))),
+    tier: spec.id,
+    runwayLengthM: spec.runwayLengthM,
+    gatesCount: spec.gatesCount,
+    currency: cur,
+    buildCostMajor: cost,
+    weeklyUpkeepMajor: cur === 'CAD' ? spec.weeklyUpkeepCAD : spec.weeklyUpkeepNGN,
+    status: 'UNDER_CONSTRUCTION',
+    startedAt: now,
+    completesAt: now + spec.constructionDurationMs,
+    hasTerminal: true,
+    hasControlTower: true,
+    hasBaggageSystem: true,
+    hasVipLounge: spec.id === 'international' || spec.id === 'major_international',
+    staffAssignedCount: 0,
+    passengersHandled: 0,
+    visibility: 'public',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.airports.unshift(airport);
+  pushStaticLedger(airline, { type: 'debit', category: 'airport_construction', title: `Airport Built: ${cleanName}`, currency: cur, amountMajor: cost });
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airport, airline };
+}
+
+export function staticUpgradeAirport(profile: UserProfile | null | undefined, airportId: string) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  const apt = store.airports.find((a) => a.id === airportId && a.ownerUid === uid);
+  if (!airline || !apt) return { success: false, error: 'Airport not found.' };
+  const idx = AIRPORT_TIER_ORDER.indexOf(apt.tier);
+  if (idx >= AIRPORT_TIER_ORDER.length - 1) return { success: false, error: 'Already Major International.' };
+  const nextTier = AIRPORT_TIER_ORDER[idx + 1];
+  const nextSpec = AIRPORT_TIER_SPECS[nextTier];
+  const prevSpec = AIRPORT_TIER_SPECS[apt.tier];
+  const cur = airline.currency;
+  const diff = cur === 'CAD' ? Math.max(10000, nextSpec.costCAD - prevSpec.costCAD) : Math.max(10000000, nextSpec.costNGN - prevSpec.costNGN);
+  if (!debitStaticAirlineBal(airline, cur, diff)) return { success: false, error: 'Insufficient airline funds.' };
+  apt.tier = nextTier;
+  apt.runwayLengthM = nextSpec.runwayLengthM;
+  apt.gatesCount = nextSpec.gatesCount;
+  apt.hasVipLounge = nextTier === 'international' || nextTier === 'major_international';
+  pushStaticLedger(airline, { type: 'debit', category: 'airport_construction', title: `Airport Upgrade: ${apt.name}`, currency: cur, amountMajor: diff });
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airport: apt, airline };
+}
+
+export function staticBuyAircraft(profile: UserProfile | null | undefined, params: { catalogId: string; homeAirportId: string }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  const spec = AIRCRAFT_CATALOG.find((c) => c.id === params.catalogId);
+  const apt = store.airports.find((a) => a.id === params.homeAirportId && a.airlineId === airline?.id);
+  if (!airline || !spec || !apt) return { success: false, error: 'Select airline, model, and owned airport.' };
+  if (AIRPORT_TIER_ORDER.indexOf(apt.tier) < AIRPORT_TIER_ORDER.indexOf(spec.minAirportTier)) {
+    return { success: false, error: `${spec.modelName} requires ${AIRPORT_TIER_SPECS[spec.minAirportTier].name}.` };
+  }
+  const cur = airline.currency;
+  const price = cur === 'CAD' ? spec.priceCAD : spec.priceNGN;
+  if (!debitStaticAirlineBal(airline, cur, price)) return { success: false, error: 'Insufficient airline balance.' };
+  const ac: OwnedAircraft = {
+    id: `ac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    airlineId: airline.id,
+    ownerUid: uid,
+    catalogId: spec.id,
+    modelName: spec.modelName,
+    manufacturer: spec.manufacturer,
+    tailNumber: `${airline.country === 'canada' ? 'C' : '5N'}-${airline.iataPrefix}${String(store.aircraft.length + 1).padStart(2, '0')}`,
+    sizeCategory: spec.sizeCategory,
+    minAirportTier: spec.minAirportTier,
+    rangeKm: spec.rangeKm,
+    cruiseSpeedKmh: spec.cruiseSpeedKmh,
+    totalSeats: spec.totalSeats,
+    cabinSeats: { ...spec.cabinSeats },
+    fuelCostPerFlightNGN: spec.fuelCostPerFlightNGN,
+    fuelCostPerFlightCAD: spec.fuelCostPerFlightCAD,
+    weeklyMaintenanceNGN: spec.weeklyMaintenanceNGN,
+    weeklyMaintenanceCAD: spec.weeklyMaintenanceCAD,
+    conditionPct: 100,
+    homeAirportId: apt.id,
+    homeAirportName: apt.name,
+    assignedRouteId: null,
+    status: 'AVAILABLE',
+    flightHours: 0,
+    purchasedAt: new Date().toISOString(),
+  };
+  store.aircraft.unshift(ac);
+  pushStaticLedger(airline, { type: 'debit', category: 'aircraft_purchase', title: `Bought ${spec.modelName}`, currency: cur, amountMajor: price });
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, aircraft: ac, airline };
+}
+
+export function staticMaintainAircraft(profile: UserProfile | null | undefined, aircraftId: string) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  const ac = store.aircraft.find((a) => a.id === aircraftId && a.ownerUid === uid);
+  if (!airline || !ac) return { success: false, error: 'Aircraft not found.' };
+  const cur = airline.currency;
+  const cost = Math.max(cur === 'CAD' ? 150 : 120000, Math.round((cur === 'CAD' ? ac.weeklyMaintenanceCAD : ac.weeklyMaintenanceNGN) * (Math.max(5, 100 - ac.conditionPct) / 35)));
+  if (!debitStaticAirlineBal(airline, cur, cost)) return { success: false, error: 'Insufficient airline funds.' };
+  ac.conditionPct = 100;
+  ac.status = 'AVAILABLE';
+  pushStaticLedger(airline, { type: 'debit', category: 'maintenance', title: `Maintenance: ${ac.modelName}`, currency: cur, amountMajor: cost });
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, aircraft: ac, airline };
+}
+
+export function staticHireEmployee(profile: UserProfile | null | undefined, params: { candidateId: string; assignedAirportId?: string }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  if (!airline) return { success: false, error: 'Airline not found.' };
+  const pool = [...generateApplicantPool(airline.country, 'main'), ...generateApplicantPool(airline.country === 'nigeria' ? 'canada' : 'nigeria', 'intl')];
+  const cand = pool.find((c) => c.candidateId === params.candidateId);
+  if (!cand) return { success: false, error: 'Candidate not found.' };
+  if (!cand.qualified) return { success: false, error: `Certification Check Failed: ${cand.disqualifyReason}` };
+  const apt = params.assignedAirportId ? store.airports.find((a) => a.id === params.assignedAirportId && a.airlineId === airline.id) : undefined;
+  const emp: AirlineEmployee = {
+    id: `emp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    airlineId: airline.id,
+    ownerUid: uid,
+    name: cand.name,
+    roleId: cand.roleId,
+    roleTitle: cand.roleTitle,
+    department: cand.department,
+    qualification: cand.qualification,
+    licenseCode: cand.licenseCode,
+    skillRating: cand.skillRating,
+    weeklySalaryMajor: airline.currency === 'CAD' ? cand.weeklySalaryCAD : cand.weeklySalaryNGN,
+    currency: airline.currency,
+    assignedAirportId: apt?.id || null,
+    assignedAirportName: apt?.name || null,
+    assignedFlightId: null,
+    status: apt ? 'ASSIGNED' : 'AVAILABLE',
+    salaryStatus: 'PENDING_FIRST_SUNDAY',
+    unpaidWeeksCount: 0,
+    owedAmountMajor: 0,
+    totalPaidMajor: 0,
+    paymentHistory: [],
+    hiredAt: new Date().toISOString(),
+  };
+  if (apt) apt.staffAssignedCount += 1;
+  store.employees.unshift(emp);
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, employee: emp, airline };
+}
+
+export function staticAssignEmployeeAirport(profile: UserProfile | null | undefined, params: { employeeId: string; airportId: string | null }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  const emp = store.employees.find((e) => e.id === params.employeeId && e.ownerUid === uid);
+  if (!airline || !emp) return { success: false, error: 'Employee not found.' };
+  const apt = params.airportId ? store.airports.find((a) => a.id === params.airportId && a.airlineId === airline.id) : undefined;
+  emp.assignedAirportId = apt?.id || null;
+  emp.assignedAirportName = apt?.name || null;
+  emp.status = apt ? 'ASSIGNED' : 'AVAILABLE';
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, employee: emp, airline };
+}
+
+export function staticDismissEmployee(profile: UserProfile | null | undefined, employeeId: string) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  store.employees = store.employees.filter((e) => !(e.id === employeeId && e.ownerUid === uid));
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true };
+}
+
+export function staticSettleAirlinePayroll(profile: UserProfile | null | undefined) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  if (!airline) return { success: false, error: 'Airline not found.' };
+  const staff = store.employees.filter((e) => e.airlineId === airline.id && e.owedAmountMajor > 0);
+  const owed = staff.reduce((acc, s) => acc + s.owedAmountMajor, 0);
+  if (owed <= 0) return { success: false, error: 'No unpaid salaries due.' };
+  if (!debitStaticAirlineBal(airline, airline.currency, owed)) return { success: false, error: 'Insufficient airline balance.' };
+  const nowIso = new Date().toISOString();
+  for (const emp of staff) {
+    emp.totalPaidMajor += emp.owedAmountMajor;
+    emp.owedAmountMajor = 0;
+    emp.unpaidWeeksCount = 0;
+    emp.salaryStatus = 'PAID';
+    emp.lastPaidAt = nowIso;
+  }
+  airline.unpaidPayrollTotalNGN = 0;
+  airline.unpaidPayrollTotalCAD = 0;
+  airline.ticketSalesPaused = false;
+  pushStaticLedger(airline, { type: 'debit', category: 'payroll', title: 'Settled Unpaid Payroll', currency: airline.currency, amountMajor: owed });
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airline, employees: store.employees.filter((e) => e.airlineId === airline.id) };
+}
+
+export function staticBuyCatering(profile: UserProfile | null | undefined, params: { itemId: CateringItemId; packsCount: number }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  const spec = CATERING_SUPPLY_CATALOG.find((c) => c.id === params.itemId);
+  if (!airline || !spec) return { success: false, error: 'Item or airline not found.' };
+  const packs = Math.max(1, Math.min(50, Math.round(Number(params.packsCount) || 1)));
+  const cost = (airline.currency === 'CAD' ? spec.packCostCAD : spec.packCostNGN) * packs;
+  if (!debitStaticAirlineBal(airline, airline.currency, cost)) return { success: false, error: 'Insufficient airline balance.' };
+  airline.cateringInventory[spec.id] = (airline.cateringInventory[spec.id] || 0) + spec.packUnits * packs;
+  pushStaticLedger(airline, { type: 'debit', category: 'catering', title: `Catering: ${spec.name}`, currency: airline.currency, amountMajor: cost });
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airline };
+}
+
+export function staticCreateRoute(profile: UserProfile | null | undefined, params: { originAirportId: string; destinationStateId: string; customEconomyPrice?: number }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  const apt = store.airports.find((a) => a.id === params.originAirportId && a.airlineId === airline?.id);
+  const dest = DESTINATIONS_REGION_LIST.find((d) => d.stateId === params.destinationStateId);
+  if (!airline || !apt || !dest) return { success: false, error: 'Select operational airport & valid destination.' };
+  const { distanceKm, flightDurationMinutes, isInternational } = calculateAviationDistanceKm(apt.stateId, dest.stateId);
+  if (isInternational && !AIRPORT_TIER_SPECS[apt.tier].allowsInternational) return { success: false, error: 'International Airport tier required for this destination.' };
+  const suggested = computeSuggestedRoutePrices(distanceKm, isInternational);
+  const route: AirlineRoute = {
+    id: `rt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    airlineId: airline.id,
+    ownerUid: uid,
+    originAirportId: apt.id,
+    originAirportName: apt.name,
+    originIata: apt.iataCode,
+    originStateId: apt.stateId,
+    originRegionName: apt.regionName,
+    originCountry: apt.country,
+    destinationStateId: dest.stateId,
+    destinationRegionName: dest.regionName,
+    destinationAirportName: dest.airportName,
+    destinationIata: dest.iata,
+    destinationCountry: dest.country,
+    distanceKm,
+    flightDurationMinutes,
+    isInternational,
+    isActive: true,
+    suggestedEconomyNGN: suggested.cabinPricesNGN.economy,
+    suggestedEconomyCAD: suggested.cabinPricesCAD.economy,
+    cabinPricesNGN: suggested.cabinPricesNGN,
+    cabinPricesCAD: suggested.cabinPricesCAD,
+    promoDiscountPct: 0,
+    totalFlightsFlown: 0,
+    totalRevenueNGN: 0,
+    totalRevenueCAD: 0,
+    createdAt: new Date().toISOString(),
+  };
+  store.routes.unshift(route);
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, route, airline };
+}
+
+export function staticUpdateRoutePricing(profile: UserProfile | null | undefined, params: any) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const rt = store.routes.find((r) => r.id === params.routeId && r.ownerUid === uid);
+  if (!rt) return { success: false, error: 'Route not found.' };
+  if (params.cabinPricesNGN) rt.cabinPricesNGN = { ...rt.cabinPricesNGN, ...params.cabinPricesNGN };
+  if (params.cabinPricesCAD) rt.cabinPricesCAD = { ...rt.cabinPricesCAD, ...params.cabinPricesCAD };
+  if (typeof params.promoDiscountPct === 'number') rt.promoDiscountPct = Math.max(0, Math.min(50, Math.round(params.promoDiscountPct)));
+  if (typeof params.isActive === 'boolean') rt.isActive = params.isActive;
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, route: rt };
+}
+
+export function staticScheduleFlight(profile: UserProfile | null | undefined, params: any) {
+  const uid = profile?.uid || userKey(profile);
+  const store = refreshStaticAirlineLifecycle(getStaticAirlineStore());
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  const route = store.routes.find((r) => r.id === params.routeId && r.airlineId === airline?.id);
+  const apt = route ? store.airports.find((a) => a.id === route.originAirportId) : undefined;
+  const ac = store.aircraft.find((a) => a.id === params.aircraftId && a.airlineId === airline?.id);
+  const pilot = store.employees.find((e) => e.id === params.pilotId && e.airlineId === airline?.id && e.roleId === 'pilot');
+  if (!airline || !route || !apt || !ac || !pilot) return { success: false, error: 'Select route, aircraft, and certified pilot.' };
+  const crew = (params.cabinCrewIds || []).map((id: string) => store.employees.find((e) => e.id === id && e.airlineId === airline.id)).filter(Boolean) as AirlineEmployee[];
+  if (crew.length === 0) return { success: false, error: 'Assign at least 1 Cabin Crew / Flight Attendant.' };
+  const depTs = Date.now() + Math.max(2, Number(params.departureDelayMinutes) || 10) * 60000;
+  const arrTs = depTs + route.flightDurationMinutes * 60000;
+  if (store.flights.some((f) => f.aircraftId === ac.id && f.status !== 'COMPLETED' && depTs < f.arrivalTimestamp + STATIC_TURNAROUND_MS && arrTs + STATIC_TURNAROUND_MS > f.departureTimestamp)) {
+    return { success: false, error: 'Aircraft turnaround schedule overlap detected.' };
+  }
+  const fuel = airline.currency === 'CAD' ? ac.fuelCostPerFlightCAD : ac.fuelCostPerFlightNGN;
+  if (!debitStaticAirlineBal(airline, airline.currency, fuel)) return { success: false, error: 'Insufficient airline funds for fuel.' };
+  const seq = 100 + store.flights.filter((f) => f.airlineId === airline.id).length + 1;
+  const flight: FlightSchedule = {
+    id: `flt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    flightNumber: `${airline.iataPrefix}-${seq}`,
+    airlineId: airline.id,
+    airlineName: airline.name,
+    airlineLogo: airline.logoIcon,
+    airlineBrandColor: airline.brandColor,
+    airlineReputation: airline.reputation,
+    ownerUid: uid,
+    ownerUsername: airline.ownerUsername,
+    routeId: route.id,
+    originAirportId: apt.id,
+    originAirportName: apt.name,
+    originIata: apt.iataCode,
+    originStateId: route.originStateId,
+    originCountry: route.originCountry,
+    destinationStateId: route.destinationStateId,
+    destinationAirportName: route.destinationAirportName,
+    destinationIata: route.destinationIata,
+    destinationCountry: route.destinationCountry,
+    distanceKm: route.distanceKm,
+    flightDurationMinutes: route.flightDurationMinutes,
+    isInternational: route.isInternational,
+    aircraftId: ac.id,
+    aircraftModel: ac.modelName,
+    tailNumber: ac.tailNumber,
+    pilotId: pilot.id,
+    pilotName: pilot.name,
+    copilotId: params.copilotId,
+    cabinCrewIds: crew.map((c) => c.id),
+    cabinCrewNames: crew.map((c) => c.name),
+    gateNumber: `G${1 + (seq % Math.max(1, apt.gatesCount))}`,
+    departureTimestamp: depTs,
+    arrivalTimestamp: arrTs,
+    departureTimeLabel: new Date(depTs).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+    recurring: params.recurring || 'NONE',
+    currency: airline.currency,
+    cabinPricesNGN: { ...route.cabinPricesNGN },
+    cabinPricesCAD: { ...route.cabinPricesCAD },
+    promoDiscountPct: route.promoDiscountPct || 0,
+    cabinTotalSeats: { ...ac.cabinSeats },
+    cabinBookedSeats: { economy: 0, premium_economy: 0, business: 0, first_class: 0 },
+    npcBookedCount: 0,
+    playerBookedCount: 0,
+    fuelCostMajor: fuel,
+    cateringPlan: defaultStaticCatering(),
+    cateringScore: 50,
+    status: 'SCHEDULED',
+    visibility: 'public',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  store.flights.unshift(flight);
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, flight, airline };
+}
+
+export function staticUpdateAirlineSettings(profile: UserProfile | null | undefined, params: any) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const airline = store.airlines.find((a) => a.ownerUid === uid);
+  if (!airline) return { success: false, error: 'Airline not found.' };
+  if (params.name) airline.name = String(params.name).trim().slice(0, 72);
+  if (params.description !== undefined) airline.description = String(params.description).slice(0, 220);
+  if (params.logoIcon) airline.logoIcon = params.logoIcon;
+  if (params.brandColor) airline.brandColor = params.brandColor;
+  if (params.accentColor) airline.accentColor = params.accentColor;
+  if (typeof params.ticketSalesPaused === 'boolean') airline.ticketSalesPaused = params.ticketSalesPaused;
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airline };
+}
+
+export function staticBookPlayerFlight(profile: UserProfile | null | undefined, params: { flightId: string; cabinClass: CabinClassId; hasInternationalVisa?: boolean }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = refreshStaticAirlineLifecycle(getStaticAirlineStore());
+  const flight = store.flights.find((f) => f.id === params.flightId);
+  const airline = flight ? store.airlines.find((a) => a.id === flight.airlineId) : undefined;
+  if (!flight || !airline) return { success: false, error: 'Flight or airline not found.' };
+  if (flight.isInternational && !params.hasInternationalVisa) return { success: false, error: 'Valid Canadian Visa / Permit required.' };
+  const cap = flight.cabinTotalSeats[params.cabinClass] || 0;
+  const booked = flight.cabinBookedSeats[params.cabinClass] || 0;
+  if (booked >= cap) return { success: false, error: 'No seats remaining in selected cabin.' };
+  const base = flight.currency === 'CAD' ? flight.cabinPricesCAD[params.cabinClass] : flight.cabinPricesNGN[params.cabinClass];
+  const fare = Math.max(1, Math.round(base * (1 - (flight.promoDiscountPct || 0) / 100)));
+  const debit = applyWalletMutationToProfile(profile, {
+    currency: flight.currency,
+    deltaMajor: -fare,
+    title: `${airline.name} (${flight.flightNumber})`,
+    category: 'flight',
+  });
+  if (!debit.ok) return { success: false, error: debit.error };
+  flight.cabinBookedSeats[params.cabinClass] += 1;
+  flight.playerBookedCount += 1;
+  airline.totalPlayerPassengers += 1;
+  creditStaticAirlineBal(airline, flight.currency, fare);
+  const booking: FlightBooking = {
+    id: `bkg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ticketCode: `NJA-${Math.floor(100000 + Math.random() * 899999)}`,
+    flightId: flight.id,
+    flightNumber: flight.flightNumber,
+    airlineId: airline.id,
+    airlineName: airline.name,
+    airlineOwnerUsername: airline.ownerUsername,
+    passengerType: 'player',
+    passengerUid: uid,
+    passengerName: profile?.username || 'Citizen',
+    cabinClass: params.cabinClass,
+    seatNumber: `${Math.max(1, booked + 1)}A`,
+    currency: flight.currency,
+    farePaidMajor: fare,
+    originAirportName: flight.originAirportName,
+    originIata: flight.originIata,
+    originStateId: flight.originStateId,
+    destinationAirportName: flight.destinationAirportName,
+    destinationIata: flight.destinationIata,
+    destinationStateId: flight.destinationStateId,
+    isInternational: flight.isInternational,
+    departureTimestamp: flight.departureTimestamp,
+    status: 'BOOKED',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  store.bookings.unshift(booking);
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, booking, flight, airline, account: debit.account };
+}
+
+export function staticAdvanceFlightBookingStage(profile: UserProfile | null | undefined, params: { bookingId: string; nextStatus: FlightBooking['status'] }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const b = store.bookings.find((item) => item.id === params.bookingId && item.passengerUid === uid);
+  if (!b) return { success: false, error: 'Booking not found.' };
+  b.status = params.nextStatus;
+  b.updatedAt = new Date().toISOString();
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, booking: b };
+}
+
+export function staticSubmitAirlineReview(profile: UserProfile | null | undefined, params: { bookingId: string; rating: number; comment: string }) {
+  const uid = profile?.uid || userKey(profile);
+  const store = getStaticAirlineStore();
+  const b = store.bookings.find((item) => item.id === params.bookingId && item.passengerUid === uid);
+  const airline = b ? store.airlines.find((a) => a.id === b.airlineId) : undefined;
+  if (!b || !airline) return { success: false, error: 'Booking not found.' };
+  const stars = Math.max(1, Math.min(5, Math.round(Number(params.rating) || 5)));
+  const review: AirlineReview = {
+    id: `rev_${Date.now()}`,
+    passengerUid: uid,
+    passengerUsername: profile?.username || 'Citizen',
+    flightId: b.flightId,
+    rating: stars,
+    comment: String(params.comment || 'Smooth flight.').slice(0, 200),
+    createdAt: new Date().toISOString(),
+  };
+  b.reviewed = true;
+  airline.reviews = [review, ...(airline.reviews || [])].slice(0, 60);
+  airline.reputation = Math.max(15, Math.min(100, Math.round((airline.reputation + (stars - 3) * 1.4) * 10) / 10));
+  lsWrite(STATIC_AIRLINE_STATE_KEY, store);
+  return { success: true, airline, review };
+}
+

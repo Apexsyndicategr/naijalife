@@ -35,6 +35,7 @@ import { schoolEngine } from './src/server/schoolEngine.ts';
 import { dealershipEngine } from './src/server/dealershipEngine.ts';
 import { BANK_CATALOG, bankingEngine } from './src/server/bankingEngine.ts';
 import { hotelEngine } from './src/server/hotelEngine.ts';
+import { airlineEngine } from './src/server/airlineEngine.ts';
 import {
   OWNER_INITIAL_CAD_CENTS,
   OWNER_INITIAL_NGN_KOBO,
@@ -3273,6 +3274,309 @@ app.post('/api/hotels/cancel', async (req, res) => {
   });
 });
 
+// ---- PLAYER-OWNED AIRLINES, AIRPORTS, FLEET, PAYROLL & FLIGHTS (ZERO NPC AIRLINES) ----
+app.get('/api/airline/public', (req, res) => {
+  const data = airlineEngine.getPublicWorldState();
+  return res.json({ success: true, ...data });
+});
+
+app.get('/api/airline/my-state', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const state = airlineEngine.getOwnerDashboardState(tokenRes.user.uid);
+  return res.json({ success: true, ...state });
+});
+
+app.get('/api/flights/my-bookings', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  airlineEngine.refreshOperationalLifecycle();
+  const bookings = airlineEngine.state.bookings.filter((b) => b.passengerUid === tokenRes.user!.uid);
+  return res.json({ success: true, bookings });
+});
+
+app.post('/api/airline/establish', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required to establish an airline.' });
+  }
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.establishAirline({
+    uid: tokenRes.user.uid,
+    username: acc?.username || String(req.body?.username || 'founder'),
+    name: String(req.body?.name || ''),
+    iataPrefix: String(req.body?.iataPrefix || 'NJA'),
+    logoIcon: String(req.body?.logoIcon || '✈️'),
+    brandColor: String(req.body?.brandColor || '#0284c7'),
+    accentColor: String(req.body?.accentColor || '#fbbf24'),
+    description: String(req.body?.description || ''),
+    country: req.body?.country === 'canada' ? 'canada' : 'nigeria',
+    headquartersStateId: String(req.body?.headquartersStateId || 'lagos'),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', airlineId: out.airline.id });
+  return res.json({ success: true, airline: out.airline, account: (out as any).account });
+});
+
+app.post('/api/airline/funds', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.transferBusinessFunds({
+    uid: tokenRes.user.uid,
+    direction: req.body?.direction === 'WITHDRAW' ? 'WITHDRAW' : 'DEPOSIT',
+    amountMajor: Number(req.body?.amountMajor || 0),
+    currency: req.body?.currency === 'CAD' ? 'CAD' : 'NGN',
+    economy: economyEngine,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, airline: out.airline, account: out.account });
+});
+
+app.post('/api/airline/airport/build', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.buildAirport({
+    uid: tokenRes.user.uid,
+    name: String(req.body?.name || ''),
+    iataCode: String(req.body?.iataCode || ''),
+    tier: req.body?.tier,
+    country: req.body?.country === 'canada' ? 'canada' : 'nigeria',
+    stateId: String(req.body?.stateId || 'lagos'),
+    city: String(req.body?.city || ''),
+    x: Number(req.body?.x || 50),
+    y: Number(req.body?.y || 50),
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', airportId: out.airport?.id });
+  return res.json({ success: true, airport: out.airport, airline: out.airline });
+});
+
+app.post('/api/airline/airport/upgrade', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.upgradeAirport({
+    uid: tokenRes.user.uid,
+    airportId: String(req.body?.airportId || ''),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', airportId: out.airport.id });
+  return res.json({ success: true, airport: out.airport, airline: out.airline });
+});
+
+app.post('/api/airline/aircraft/buy', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.buyAircraft({
+    uid: tokenRes.user.uid,
+    catalogId: String(req.body?.catalogId || ''),
+    homeAirportId: String(req.body?.homeAirportId || ''),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', aircraftId: out.aircraft.id });
+  return res.json({ success: true, aircraft: out.aircraft, airline: out.airline });
+});
+
+app.post('/api/airline/aircraft/maintain', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.maintainAircraft({
+    uid: tokenRes.user.uid,
+    aircraftId: String(req.body?.aircraftId || ''),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, aircraft: out.aircraft, airline: out.airline });
+});
+
+app.post('/api/airline/employee/hire', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.hireEmployee({
+    uid: tokenRes.user.uid,
+    candidateId: String(req.body?.candidateId || ''),
+    assignedAirportId: req.body?.assignedAirportId ? String(req.body.assignedAirportId) : undefined,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, employee: out.employee, airline: out.airline });
+});
+
+app.post('/api/airline/employee/assign-airport', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.assignEmployeeAirport({
+    uid: tokenRes.user.uid,
+    employeeId: String(req.body?.employeeId || ''),
+    airportId: req.body?.airportId ? String(req.body.airportId) : null,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, employee: out.employee, airline: out.airline });
+});
+
+app.post('/api/airline/employee/dismiss', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.dismissEmployee({
+    uid: tokenRes.user.uid,
+    employeeId: String(req.body?.employeeId || ''),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true });
+});
+
+app.post('/api/airline/payroll/settle', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.settleUnpaidSalaries({ uid: tokenRes.user.uid });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, airline: out.airline, employees: out.employees });
+});
+
+app.post('/api/airline/catering/buy', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.purchaseCatering({
+    uid: tokenRes.user.uid,
+    itemId: req.body?.itemId,
+    packsCount: Number(req.body?.packsCount || 1),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, airline: out.airline });
+});
+
+app.post('/api/airline/route/create', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.createRoute({
+    uid: tokenRes.user.uid,
+    originAirportId: String(req.body?.originAirportId || ''),
+    destinationStateId: String(req.body?.destinationStateId || ''),
+    customEconomyPrice: req.body?.customEconomyPrice ? Number(req.body.customEconomyPrice) : undefined,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', routeId: out.route.id });
+  return res.json({ success: true, route: out.route, airline: out.airline });
+});
+
+app.post('/api/airline/route/pricing', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.updateRoutePricing({
+    uid: tokenRes.user.uid,
+    routeId: String(req.body?.routeId || ''),
+    cabinPricesNGN: req.body?.cabinPricesNGN,
+    cabinPricesCAD: req.body?.cabinPricesCAD,
+    promoDiscountPct: typeof req.body?.promoDiscountPct === 'number' ? req.body.promoDiscountPct : undefined,
+    promoLabel: req.body?.promoLabel,
+    isActive: typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', routeId: out.route.id });
+  return res.json({ success: true, route: out.route });
+});
+
+app.post('/api/airline/flight/schedule', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.scheduleFlight({
+    uid: tokenRes.user.uid,
+    routeId: String(req.body?.routeId || ''),
+    aircraftId: String(req.body?.aircraftId || ''),
+    pilotId: String(req.body?.pilotId || ''),
+    copilotId: req.body?.copilotId ? String(req.body.copilotId) : undefined,
+    cabinCrewIds: Array.isArray(req.body?.cabinCrewIds) ? req.body.cabinCrewIds : [],
+    departureDelayMinutes: Number(req.body?.departureDelayMinutes || 10),
+    recurring: req.body?.recurring === 'DAILY' || req.body?.recurring === 'WEEKLY' ? req.body.recurring : 'NONE',
+    cateringPlan: req.body?.cateringPlan,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', flightId: out.flight.id });
+  return res.json({ success: true, flight: out.flight, airline: out.airline });
+});
+
+app.post('/api/airline/settings', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.updateAirlineSettings({
+    uid: tokenRes.user.uid,
+    name: req.body?.name,
+    description: req.body?.description,
+    logoIcon: req.body?.logoIcon,
+    brandColor: req.body?.brandColor,
+    accentColor: req.body?.accentColor,
+    ticketSalesPaused: typeof req.body?.ticketSalesPaused === 'boolean' ? req.body.ticketSalesPaused : undefined,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', airlineId: out.airline.id });
+  return res.json({ success: true, airline: out.airline });
+});
+
+app.post('/api/flights/book', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required to book flights.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.bookPlayerTicket({
+    passengerUid: tokenRes.user.uid,
+    passengerUsername: acc?.username || String(req.body?.username || 'Citizen'),
+    flightId: String(req.body?.flightId || ''),
+    cabinClass: req.body?.cabinClass || 'economy',
+    hasInternationalVisa: Boolean(req.body?.hasInternationalVisa),
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  realtimeHub.broadcastAll({ type: 'airline:updated', flightId: out.flight.id });
+  return res.json({
+    success: true,
+    booking: out.booking,
+    flight: out.flight,
+    airline: out.airline,
+    account: out.account,
+  });
+});
+
+app.post('/api/flights/booking/stage', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const out = airlineEngine.advanceBookingStage({
+    uid: tokenRes.user.uid,
+    bookingId: String(req.body?.bookingId || ''),
+    nextStatus: req.body?.nextStatus,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, booking: out.booking });
+});
+
+app.post('/api/flights/review', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) return res.status(401).json({ error: 'Authentication required.' });
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const out = airlineEngine.submitAirlineReview({
+    uid: tokenRes.user.uid,
+    username: acc?.username || 'Citizen',
+    bookingId: String(req.body?.bookingId || ''),
+    rating: Number(req.body?.rating || 5),
+    comment: String(req.body?.comment || ''),
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({ success: true, airline: out.airline, review: out.review });
+});
+
 // Real-time meteorological cache (keyed by lat/lon, 10-min TTL)
 const serverWeatherCache = new Map<string, { payload: any; expiresAt: number }>();
 
@@ -3393,6 +3697,7 @@ async function startServer() {
     for (const sch of completed) {
       realtimeHub.broadcastAll({ type: 'school:completed', school: sch });
     }
+    airlineEngine.refreshOperationalLifecycle();
   }, 5000);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server + WebSocket Hub listening on port ${PORT}`);

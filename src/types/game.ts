@@ -123,7 +123,7 @@ export interface UserDocument {
 export interface BankReceipt {
   id: string;
   title: string;
-  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle' | 'street_encounter' | 'hotel';
+  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle' | 'street_encounter' | 'hotel' | 'airline';
   amount: number;
   date: string;
   type: 'debit' | 'credit';
@@ -289,6 +289,12 @@ export interface LocationPOI {
   constructionCompletesAt?: number;
   isPlayerBuilt?: boolean;
   ownerUsername?: string;
+  airportTier?: AirportTierId;
+  airlineBrandColor?: string;
+  airlineAccentColor?: string;
+  airlineId?: string;
+  airportIata?: string;
+  parkedAircraftModels?: string[];
   actions?: {
     label: string;
     cost?: number;
@@ -486,4 +492,356 @@ export interface HotelRoomLock {
   visibility: 'public';
   updatedAt: string;
 }
+
+// ============================================================================
+// MY AIRLINE & PLAYER AVIATION ECOSYSTEM TYPES
+// ============================================================================
+
+export type AirportTierId = 'regional' | 'domestic' | 'international' | 'major_international';
+export type AircraftSizeCategory = 'small' | 'regional' | 'medium' | 'large' | 'long_distance';
+export type CabinClassId = 'economy' | 'premium_economy' | 'business' | 'first_class';
+
+export type AirlineRoleId =
+  | 'pilot'
+  | 'copilot'
+  | 'flight_attendant'
+  | 'cabin_crew'
+  | 'ground_staff'
+  | 'checkin_agent'
+  | 'baggage_handler'
+  | 'airport_security'
+  | 'maintenance_engineer'
+  | 'airport_manager'
+  | 'ops_coordinator';
+
+export type NpcPassengerArchetype =
+  | 'Business'
+  | 'Tourist'
+  | 'Family'
+  | 'Student'
+  | 'Frequent'
+  | 'Budget'
+  | 'Luxury';
+
+export type CateringItemId =
+  | 'bottled_water'
+  | 'soft_drinks'
+  | 'light_snacks'
+  | 'sandwiches'
+  | 'standard_meals'
+  | 'special_meals'
+  | 'vip_meals';
+
+export interface AirlineLedgerEntry {
+  id: string;
+  type: 'credit' | 'debit';
+  category:
+    | 'deposit'
+    | 'withdrawal'
+    | 'establishment'
+    | 'airport_construction'
+    | 'aircraft_purchase'
+    | 'maintenance'
+    | 'catering'
+    | 'payroll'
+    | 'ticket_npc'
+    | 'ticket_player'
+    | 'fuel_ops'
+    | 'upkeep'
+    | 'refund';
+  title: string;
+  currency: 'NGN' | 'CAD';
+  amountMajor: number;
+  createdAt: string;
+  actorUsername?: string;
+}
+
+export interface AirlineNotification {
+  id: string;
+  severity: 'info' | 'warning' | 'critical' | 'success';
+  title: string;
+  message: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface AirlineReview {
+  id: string;
+  passengerUid: string;
+  passengerUsername: string;
+  flightId: string;
+  rating: number; // 1-5
+  comment: string;
+  createdAt: string;
+}
+
+export interface AirlineCompany {
+  id: string;
+  ownerUid: string;
+  ownerUsername: string;
+  name: string;
+  iataPrefix: string; // e.g. 'NJA' or 'SK'
+  logoIcon: string;
+  brandColor: string;
+  accentColor: string;
+  description: string;
+  country: 'nigeria' | 'canada';
+  headquartersStateId: string;
+  headquartersLabel: string;
+  currency: 'NGN' | 'CAD';
+  businessBalanceNGN: number;
+  businessBalanceCAD: number;
+  totalRevenueNGN: number;
+  totalRevenueCAD: number;
+  totalExpensesNGN: number;
+  totalExpensesCAD: number;
+  reputation: number; // 0 - 100
+  safetyScore: number; // 0 - 100
+  serviceScore: number; // 0 - 100
+  totalNpcPassengers: number;
+  totalPlayerPassengers: number;
+  isSuspendedOperations: boolean;
+  ticketSalesPaused: boolean;
+  lastPayrollWeekKey: string; // YYYY-MM-DD (Sunday in Africa/Lagos)
+  unpaidPayrollTotalNGN: number;
+  unpaidPayrollTotalCAD: number;
+  cateringInventory: Record<CateringItemId, number>;
+  payrollHistory: AirlinePayrollRun[];
+  ledger: AirlineLedgerEntry[];
+  notifications: AirlineNotification[];
+  reviews: AirlineReview[];
+  visibility: 'public';
+  createdAt: string;
+  updatedAt: string;
+  updatedAtMs?: number;
+}
+
+export interface PlayerAirport {
+  id: string;
+  airlineId: string;
+  airlineName: string;
+  airlineLogo: string;
+  brandColor: string;
+  accentColor: string;
+  ownerUid: string;
+  ownerUsername: string;
+  name: string;
+  iataCode: string;
+  country: 'nigeria' | 'canada';
+  stateId: string; // e.g. 'lagos' | 'canada'
+  regionName: string; // e.g. 'Lagos' | 'Ontario'
+  city: string;
+  x: number;
+  y: number;
+  tier: AirportTierId;
+  runwayLengthM: number;
+  gatesCount: number;
+  currency: 'NGN' | 'CAD';
+  buildCostMajor: number;
+  weeklyUpkeepMajor: number;
+  status: 'UNDER_CONSTRUCTION' | 'OPERATIONAL';
+  startedAt: number;
+  completesAt: number;
+  hasTerminal: boolean;
+  hasControlTower: boolean;
+  hasBaggageSystem: boolean;
+  hasVipLounge: boolean;
+  staffAssignedCount: number;
+  passengersHandled: number;
+  visibility: 'public';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OwnedAircraft {
+  id: string;
+  airlineId: string;
+  ownerUid: string;
+  catalogId: string;
+  modelName: string;
+  manufacturer: string;
+  tailNumber: string; // e.g. '5N-NJA1'
+  sizeCategory: AircraftSizeCategory;
+  minAirportTier: AirportTierId;
+  rangeKm: number;
+  cruiseSpeedKmh: number;
+  totalSeats: number;
+  cabinSeats: Record<CabinClassId, number>;
+  fuelCostPerFlightNGN: number;
+  fuelCostPerFlightCAD: number;
+  weeklyMaintenanceNGN: number;
+  weeklyMaintenanceCAD: number;
+  conditionPct: number; // 0 - 100
+  homeAirportId: string;
+  homeAirportName: string;
+  assignedRouteId?: string | null;
+  status: 'AVAILABLE' | 'IN_FLIGHT' | 'SCHEDULED' | 'MAINTENANCE_REQUIRED';
+  flightHours: number;
+  purchasedAt: string;
+}
+
+export interface AirlineEmployee {
+  id: string;
+  airlineId: string;
+  ownerUid: string;
+  name: string;
+  roleId: AirlineRoleId;
+  roleTitle: string;
+  department: 'Flight Deck' | 'Cabin' | 'Ground & Airport' | 'Engineering' | 'Operations';
+  qualification: string;
+  licenseCode: string;
+  skillRating: number; // 65 - 99
+  weeklySalaryMajor: number;
+  currency: 'NGN' | 'CAD';
+  assignedAirportId?: string | null;
+  assignedAirportName?: string | null;
+  assignedFlightId?: string | null;
+  status: 'AVAILABLE' | 'ASSIGNED' | 'ON_FLIGHT' | 'UNAVAILABLE';
+  salaryStatus: 'PAID' | 'UNPAID' | 'PENDING_FIRST_SUNDAY';
+  unpaidWeeksCount: number;
+  owedAmountMajor: number;
+  totalPaidMajor: number;
+  lastPaidAt?: string;
+  lastPaidWeekKey?: string;
+  paymentHistory: Array<{
+    id: string;
+    weekKey: string;
+    amountMajor: number;
+    currency: 'NGN' | 'CAD';
+    status: 'PAID' | 'UNPAID';
+    paidAt: string;
+  }>;
+  hiredAt: string;
+}
+
+export interface AirlinePayrollRun {
+  id: string;
+  weekKey: string; // Sunday YYYY-MM-DD (Africa/Lagos)
+  executedAt: string;
+  currency: 'NGN' | 'CAD';
+  totalDueMajor: number;
+  totalPaidMajor: number;
+  totalUnpaidMajor: number;
+  employeesPaidCount: number;
+  employeesUnpaidCount: number;
+  status: 'PAID_FULL' | 'PARTIAL_ARREARS' | 'UNPAID_INSUFFICIENT_FUNDS';
+}
+
+export interface AirlineRoute {
+  id: string;
+  airlineId: string;
+  ownerUid: string;
+  originAirportId: string;
+  originAirportName: string;
+  originIata: string;
+  originStateId: string;
+  originRegionName: string;
+  originCountry: 'nigeria' | 'canada';
+  destinationStateId: string;
+  destinationRegionName: string;
+  destinationAirportId?: string;
+  destinationAirportName: string;
+  destinationIata: string;
+  destinationCountry: 'nigeria' | 'canada';
+  distanceKm: number;
+  flightDurationMinutes: number;
+  isInternational: boolean;
+  isActive: boolean;
+  suggestedEconomyNGN: number;
+  suggestedEconomyCAD: number;
+  cabinPricesNGN: Record<CabinClassId, number>;
+  cabinPricesCAD: Record<CabinClassId, number>;
+  promoDiscountPct: number; // 0 - 50
+  promoLabel?: string;
+  totalFlightsFlown: number;
+  totalRevenueNGN: number;
+  totalRevenueCAD: number;
+  createdAt: string;
+}
+
+export interface FlightSchedule {
+  id: string;
+  flightNumber: string; // e.g. 'NJA-104'
+  airlineId: string;
+  airlineName: string;
+  airlineLogo: string;
+  airlineBrandColor: string;
+  airlineReputation: number;
+  ownerUid: string;
+  ownerUsername: string;
+  routeId: string;
+  originAirportId: string;
+  originAirportName: string;
+  originIata: string;
+  originStateId: string;
+  originCountry: 'nigeria' | 'canada';
+  destinationStateId: string;
+  destinationAirportName: string;
+  destinationIata: string;
+  destinationCountry: 'nigeria' | 'canada';
+  distanceKm: number;
+  flightDurationMinutes: number;
+  isInternational: boolean;
+  aircraftId: string;
+  aircraftModel: string;
+  tailNumber: string;
+  pilotId: string;
+  pilotName: string;
+  copilotId?: string;
+  copilotName?: string;
+  cabinCrewIds: string[];
+  cabinCrewNames: string[];
+  gateNumber: string;
+  departureTimestamp: number;
+  arrivalTimestamp: number;
+  departureTimeLabel: string;
+  recurring: 'NONE' | 'DAILY' | 'WEEKLY';
+  currency: 'NGN' | 'CAD';
+  cabinPricesNGN: Record<CabinClassId, number>;
+  cabinPricesCAD: Record<CabinClassId, number>;
+  promoDiscountPct: number;
+  cabinTotalSeats: Record<CabinClassId, number>;
+  cabinBookedSeats: Record<CabinClassId, number>;
+  npcBookedCount: number;
+  playerBookedCount: number;
+  fuelCostMajor: number;
+  cateringPlan: Record<CateringItemId, number>;
+  cateringScore: number; // 0 - 100
+  status: 'SCHEDULED' | 'BOARDING' | 'DEPARTED' | 'COMPLETED' | 'CANCELLED';
+  lastNpcDemandTickAt?: number;
+  visibility: 'public';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlightBooking {
+  id: string;
+  ticketCode: string; // e.g. 'TKT-98412'
+  flightId: string;
+  flightNumber: string;
+  airlineId: string;
+  airlineName: string;
+  airlineOwnerUsername: string;
+  passengerType: 'player' | 'npc';
+  passengerUid: string;
+  passengerName: string;
+  npcArchetype?: NpcPassengerArchetype;
+  cabinClass: CabinClassId;
+  seatNumber: string;
+  currency: 'NGN' | 'CAD';
+  farePaidMajor: number;
+  originAirportName: string;
+  originIata: string;
+  originStateId: string;
+  destinationAirportName: string;
+  destinationIata: string;
+  destinationStateId: string;
+  isInternational: boolean;
+  departureTimestamp: number;
+  status: 'BOOKED' | 'CHECKED_IN' | 'SECURITY_CLEARED' | 'BOARDED' | 'COMPLETED' | 'CANCELLED';
+  reviewed?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 

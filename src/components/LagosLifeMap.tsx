@@ -86,18 +86,21 @@ import { NaijaCity3DCanvas, NaijaCity3DHandle, HomePOIEntry } from './map3d/Naij
 import { getStateLocations, getStateLandmarks } from '../data/multiStateLocations';
 import {
   calculateInterstateTrip,
-  calculateDomesticFlightDetails,
-  DOMESTIC_AIRLINES,
-  INTERNATIONAL_DESTINATIONS,
   STATE_AIRPORTS,
-  AirlineOption,
-  FlightCabinClass,
-  FLIGHT_CABIN_CLASSES,
-  FLIGHT_SCHEDULE_PLANS,
-  CANADA_AIRLINES,
-  CANADA_CABIN_CLASSES,
 } from '../utils/travelPricing';
 import { formatNaira, formatMoneyInWords, formatNairaFromKobo, formatCadFromCents } from '../utils/formatNaira';
+import {
+  bookPlayerAirlineTicket,
+  fetchPublicAirlineWorld,
+} from '../services/airlineService';
+import { PlayerFlightBookingApp } from './PlayerFlightBookingApp';
+import { CABIN_META } from '../data/airlineCatalog';
+import {
+  CabinClassId,
+  FlightSchedule,
+  OwnedAircraft,
+  PlayerAirport,
+} from '../types/game';
 import { parseMinorString, minorToMajorNumber, subtractMinorUnits, majorToMinor } from '../utils/bigMoney';
 import { LaptopOS } from './LaptopOS';
 import { fetchRealLifeWeather, LiveWeatherData } from '../utils/realWeather';
@@ -331,54 +334,15 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   const [phoneInitialApp, setPhoneInitialApp] = useState<PhoneAppType>('home');
   const [isBuyModeOpen, setIsBuyModeOpen] = useState<boolean>(false);
   const [isAirportModalOpen, setIsAirportModalOpen] = useState<boolean>(false);
-  const [airportModalTab, setAirportModalTab] = useState<'domestic' | 'international'>('domestic');
   const [worldEncounters, setWorldEncounters] = useState<ActiveWorldEncounterNode[]>([]);
   const [activeEncounter, setActiveEncounter] = useState<ActiveWorldEncounterNode | null>(null);
   const [isStreetHubOpen, setIsStreetHubOpen] = useState<boolean>(false);
   const [isEncounterSubmitting, setIsEncounterSubmitting] = useState<boolean>(false);
   const [delayDismissedUntil, setDelayDismissedUntil] = useState<number>(0);
   const [delayNowMs, setDelayNowMs] = useState<number>(() => Date.now());
-  const [selectedFlightStateId, setSelectedFlightStateId] = useState<string>('fct');
-  const [selectedAirlineId, setSelectedAirlineId] = useState<string>('air_peace');
-  const [selectedCabinClass, setSelectedCabinClass] = useState<FlightCabinClass>('economy');
-  const [selectedScheduleId, setSelectedScheduleId] = useState<string>('morning_shuttle');
-
-  // Real live online citizens count for flight surge demand
-  const liveCitizensCount = useMemo(() => {
-    try {
-      const users = getStoredUsers();
-      return Math.max(1, Object.keys(users).length);
-    } catch {
-      return 1;
-    }
-  }, []);
-
-  // Real distance-based domestic flight details for Airport Terminal Modal
-  const airportFlightDetails = useMemo(() => {
-    return calculateDomesticFlightDetails(
-      currentState.id,
-      selectedFlightStateId,
-      selectedAirlineId,
-      liveCitizensCount,
-      selectedCabinClass
-    );
-  }, [currentState.id, selectedFlightStateId, selectedAirlineId, liveCitizensCount, selectedCabinClass]);
-
-  // Real distance-based flight and bus details for Interstate Travel Modal
-  const travelModalFlightDetails = useMemo(() => {
-    if (!travelBookingModalState) return null;
-    const isCanada = travelBookingModalState.id === 'canada';
-    const effectiveAirlineId = isCanada && !CANADA_AIRLINES.some((a) => a.id === selectedAirlineId)
-      ? 'air_canada'
-      : selectedAirlineId;
-    return calculateDomesticFlightDetails(
-      currentState.id,
-      travelBookingModalState.id,
-      effectiveAirlineId,
-      liveCitizensCount,
-      selectedCabinClass
-    );
-  }, [currentState.id, travelBookingModalState, selectedAirlineId, liveCitizensCount, selectedCabinClass]);
+  const [selectedTravelFlightId, setSelectedTravelFlightId] = useState<string | null>(null);
+  const [selectedTravelCabin, setSelectedTravelCabin] = useState<CabinClassId>('economy');
+  const [isBookingRouteFlight, setIsBookingRouteFlight] = useState<boolean>(false);
 
   const travelModalBusDetails = useMemo(() => {
     if (!travelBookingModalState) return null;
@@ -452,22 +416,29 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   const [pendingCommuteTarget, setPendingCommuteTarget] = useState<LocationPOI | null>(null);
   const [playerSchools, setPlayerSchools] = useState<any[]>([]);
   const [playerDealerships, setPlayerDealerships] = useState<any[]>([]);
+  const [playerAirports, setPlayerAirports] = useState<PlayerAirport[]>([]);
+  const [playerAircraft, setPlayerAircraft] = useState<OwnedAircraft[]>([]);
+  const [publicFlights, setPublicFlights] = useState<FlightSchedule[]>([]);
 
   useEffect(() => {
     let active = true;
     const loadWorldBusinesses = async () => {
       try {
-        const [schRes, dlrRes, fsSchools, fsDealers] = await Promise.all([
+        const [schRes, dlrRes, fsSchools, fsDealers, airlineWorld] = await Promise.all([
           safeFetchApiJson<any>('/api/schools/state'),
           safeFetchApiJson<any>('/api/dealerships/state'),
           fetchWorldSchoolsFromFirestore(),
           fetchWorldDealershipsFromFirestore(),
+          fetchPublicAirlineWorld(),
         ]);
         if (!active) return;
         const apiSchools = schRes.apiAvailable && schRes.ok ? schRes.data?.schools : null;
         const apiDealers = dlrRes.apiAvailable && dlrRes.ok ? dlrRes.data?.dealerships : null;
         setPlayerSchools(mergeRealWorldEntities([apiSchools, staticGetSchoolsState().schools, fsSchools]));
         setPlayerDealerships(mergeRealWorldEntities([apiDealers, staticGetDealershipsState().dealerships, fsDealers]));
+        setPlayerAirports(airlineWorld.airports || []);
+        setPlayerAircraft(airlineWorld.aircraft || []);
+        setPublicFlights(airlineWorld.flights || []);
       } catch {
         if (!active) return;
         setPlayerSchools(mergeRealWorldEntities([staticGetSchoolsState().schools]));
@@ -480,7 +451,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
       active = false;
       clearInterval(timer);
     };
-  }, [activeStateId, isPhoneOpen]);
+  }, [activeStateId, isPhoneOpen, isAirportModalOpen, Boolean(travelBookingModalState)]);
 
   // Active in-flight live simulation state (30s domestic, 60s international)
   const [activeFlightSimulation, setActiveFlightSimulation] = useState<{
@@ -528,8 +499,8 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
       destinationIata: destAirportObj.iata,
       destinationCity: destAirportObj.city,
       isInternational: isCanada,
-      airlineName: customAirlineName || (isCanada ? 'Air Canada / Air Peace Transatlantic Jet' : (DOMESTIC_AIRLINES.find(a => a.id === selectedAirlineId)?.name || 'Air Peace')),
-      aircraftModel: customAircraft || (isCanada ? 'Boeing 787-9 Dreamliner' : 'Boeing 737-800 NextGen'),
+      airlineName: customAirlineName || 'Player Aviation Charter',
+      aircraftModel: customAircraft || 'Boeing 737-800 NextGen',
       destState,
       fare,
     });
@@ -642,8 +613,23 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     }
   };
 
+  // Real player-owned commercial flights operating between currentState and travelBookingModalState
+  const matchingRoutePlayerFlights = useMemo(() => {
+    if (!travelBookingModalState) return [];
+    const normOrigin = currentState.id.toLowerCase();
+    const normDest = travelBookingModalState.id.toLowerCase();
+    const matchState = (a: string, b: string) =>
+      a === b || ((a === 'fct' || a === 'fct_abuja' || a === 'abuja') && (b === 'fct' || b === 'fct_abuja' || b === 'abuja'));
+    return (publicFlights || []).filter(
+      (f) =>
+        (f.status === 'SCHEDULED' || f.status === 'BOARDING') &&
+        matchState(String(f.originStateId || '').toLowerCase(), normOrigin) &&
+        matchState(String(f.destinationStateId || '').toLowerCase(), normDest)
+    );
+  }, [publicFlights, travelBookingModalState, currentState.id]);
+
   // Handle Travel Confirmation from Travel Booking Modal
-  const handleConfirmStateTravel = (mode: 'bus' | 'plane' | 'private') => {
+  const handleConfirmStateTravel = async (mode: 'bus' | 'plane' | 'private') => {
     const destState = travelBookingModalState || previewState;
     if (!destState) return;
 
@@ -657,79 +643,87 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     // PRIVATE FLEET TRAVEL (Private Jet, Helicopter, Yacht)
     if (mode === 'private') {
       const fuelCost = destState.id === 'canada' ? 3850000 : 1650000;
-      if (moneyNGN < fuelCost && !isOwner) {
+      if (effectiveNGN < fuelCost && !isOwner) {
         onShowToast(`Insufficient funds for VIP Fleet Fuel! Fuel surcharge is ${formatNaira(fuelCost)}.`);
         triggerSound?.('alert');
         return;
       }
-      if (destState.id === 'canada') {
-        if (!hasCanadaTravelClearance(userProfile)) {
-          onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa / Permit required even for private fleet entry!');
-          triggerSound?.('alert');
-          return;
-        }
+      if (destState.id === 'canada' && !hasCanadaTravelClearance(userProfile)) {
+        onShowToast('CBSA Clearance Blocked: Valid Canadian Visa / Permit required even for private fleet entry!');
+        triggerSound?.('alert');
+        return;
       }
-      if (onUpdateMoney) onUpdateMoney(-fuelCost);
       if (onUpdateStats) onUpdateStats({ happiness: 50, energy: -5 });
       const assetTitle = userLuxuryVehicles[0] || 'Private Jet Fleet';
-      triggerFlightWithSimulation(destState, fuelCost, assetTitle, 'Gulfstream G700 / Superyacht VIP Transit');
-      onShowToast(`👑 Cruised to ${destState.name} in your ${assetTitle} (-${formatNaira(fuelCost)} Fuel, +50 Joy)!`);
+      triggerFlightWithSimulation(destState, isOwner ? 0 : fuelCost, assetTitle, 'Gulfstream G700 VIP Transit');
+      onShowToast(`Cruising to ${destState.name} in your ${assetTitle}!`);
       triggerSound?.('success');
       setTravelBookingModalState(null);
       setPreviewState(null);
       return;
     }
 
-    let fare = 0;
-    let airlineName = '';
-    let aircraftModel = '';
-    if (destState.id === 'canada') {
-      if (!hasCanadaTravelClearance(userProfile)) {
-        onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, Work Permit, or PR Card required! Open phone to apply in Immigration App.');
+    if (mode === 'bus') {
+      const trip = calculateInterstateTrip(currentState.id, destState.id, currentState.name, destState.name);
+      const fare = trip.fareNGN;
+      if (effectiveNGN < fare && !isOwner) {
+        onShowToast(`Insufficient funds for bus ticket! Need ${formatNaira(fare)}`);
         triggerSound?.('alert');
         return;
       }
-      const effectiveAirlineId = CANADA_AIRLINES.some((a) => a.id === selectedAirlineId)
-        ? selectedAirlineId
-        : 'air_canada';
-      const flight = calculateDomesticFlightDetails(currentState.id, destState.id, effectiveAirlineId, liveCitizensCount, selectedCabinClass);
-      fare = flight.totalFareNGN;
-      airlineName = flight.airlineName;
-      aircraftModel = flight.aircraftModel;
-    } else if (mode === 'bus') {
-      const trip = calculateInterstateTrip(currentState.id, destState.id, currentState.name, destState.name);
-      fare = trip.fareNGN;
-    } else {
-      const flight = calculateDomesticFlightDetails(currentState.id, destState.id, selectedAirlineId, liveCitizensCount, selectedCabinClass);
-      fare = flight.totalFareNGN;
-      airlineName = flight.airlineName;
-      aircraftModel = flight.aircraftModel;
+      triggerBusWithSimulation(destState, isOwner ? 0 : fare, 'GIGM / Young Shall Grow Luxury Coach');
+      return;
     }
 
-    if (moneyNGN < fare && !isOwner) {
-      onShowToast(`Insufficient funds for ${mode === 'plane' ? 'flight' : 'bus ticket'}! Need ${formatNaira(fare)}`);
+    // Commercial Flight — strictly real player-owned airlines
+    if (destState.id === 'canada' && !hasCanadaTravelClearance(userProfile)) {
+      onShowToast('CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, Work Permit, or PR Card required!');
       triggerSound?.('alert');
       return;
     }
-
-    if (mode === 'plane') {
-      triggerFlightWithSimulation(destState, fare, airlineName, aircraftModel);
+    const chosenFlight =
+      matchingRoutePlayerFlights.find((f) => f.id === selectedTravelFlightId) || matchingRoutePlayerFlights[0];
+    if (!chosenFlight) {
+      onShowToast('No player-owned commercial flight is scheduled on this route yet. Launch an airline in My Airline or take Interstate Bus.');
+      triggerSound?.('alert');
       return;
     }
-
-    // Interstate road travel by bus -> Trigger strictly 60s (1m) coach bus animation
-    triggerBusWithSimulation(destState, fare, 'GIGM / Young Shall Grow Luxury Coach');
+    setIsBookingRouteFlight(true);
+    try {
+      const res = await bookPlayerAirlineTicket(userProfile, {
+        flightId: chosenFlight.id,
+        cabinClass: selectedTravelCabin,
+        hasInternationalVisa: hasCanadaTravelClearance(userProfile),
+      });
+      if (!res.success) {
+        onShowToast(res.error || 'Could not complete ticket booking.');
+        triggerSound?.('alert');
+        return;
+      }
+      if (res.account && onUpdateUserProfile) {
+        onUpdateUserProfile({
+          ...userProfile,
+          ngnKobo: res.account.ngnKobo ?? userProfile.ngnKobo,
+          cadCents: res.account.cadCents ?? userProfile.cadCents,
+          bankNaira: res.account.bankNaira ?? userProfile.bankNaira,
+          cashNaira: res.account.cashNaira ?? userProfile.cashNaira,
+          bankCAD: res.account.bankCAD ?? userProfile.bankCAD,
+          receipts: res.account.receipts ?? userProfile.receipts,
+        });
+      }
+      if (onUpdateStats) onUpdateStats({ happiness: 14, energy: -4 });
+      triggerFlightWithSimulation(destState, 0, chosenFlight.airlineName, chosenFlight.aircraftModel);
+      onShowToast(`Ticket booked on ${chosenFlight.airlineName} (${chosenFlight.flightNumber})!`);
+      triggerSound?.('success');
+    } finally {
+      setIsBookingRouteFlight(false);
+    }
   };
 
   // Handle Location Click on Map
   const handleLocationClick = (loc: LocationPOI) => {
     if (previewState) {
       onShowToast(`You are currently previewing ${previewState.name}! Travel here by Bus or Plane to enter ${loc.name}.`);
-      return;
-    }
-    if (loc.type === 'airport') {
-      setIsAirportModalOpen(true);
-      triggerSound?.('stamp');
       return;
     }
     setPendingCommuteTarget(loc);
@@ -803,37 +797,6 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     });
   };
 
-  // Handle Airport Flight Booking from Airport Terminal Modal
-  const handleConfirmFlightBooking = () => {
-    const destState = NIGERIA_36_STATES_ALPHABETICAL.find((s) => s.id === selectedFlightStateId);
-    if (!destState) return;
-
-    const details = calculateDomesticFlightDetails(
-      currentState.id,
-      selectedFlightStateId,
-      selectedAirlineId,
-      liveCitizensCount,
-      selectedCabinClass
-    );
-    const flightFare = details.totalFareNGN;
-
-    const isOwner = Boolean(userProfile?.isOwner === true && userProfile?.role === 'owner' && userProfile?.isVerified === true);
-    if (moneyNGN < flightFare && !isOwner) {
-      onShowToast(`Insufficient funds! Flight ticket costs ${formatNaira(flightFare)}`);
-      triggerSound?.('alert');
-      return;
-    }
-
-    const selectedCabin = FLIGHT_CABIN_CLASSES.find((c) => c.id === selectedCabinClass) || FLIGHT_CABIN_CLASSES[0];
-    if (onUpdateStats) {
-      onUpdateStats({ happiness: selectedCabin.joyBonus, energy: -5 });
-    }
-
-    setIsAirportModalOpen(false);
-    setPreviewState(null);
-    triggerFlightWithSimulation(destState, flightFare, details.airlineName, details.aircraftModel);
-  };
-
   // Other 33 states excluding Lagos, Abuja (fct/fct_abuja), and Imo
   const otherStatesList = useMemo(() => {
     return NIGERIA_36_STATES_ALPHABETICAL.filter(
@@ -845,8 +808,14 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   const activeStateLocations = useMemo(() => {
     const base = getStateLocations(activeStateId);
     const normState = activeStateId.toLowerCase();
+    const stateMatches = (rawId: string) => {
+      const s = String(rawId || '').toLowerCase();
+      if (s === normState) return true;
+      return (normState === 'fct' || normState === 'fct_abuja' || normState === 'abuja') &&
+        (s === 'fct' || s === 'fct_abuja' || s === 'abuja');
+    };
     const dynamicSchools: LocationPOI[] = (playerSchools || [])
-      .filter((s) => String(s.stateId || '').toLowerCase() === normState)
+      .filter((s) => stateMatches(s.stateId))
       .map((s) => ({
         id: s.id,
         name: s.name,
@@ -864,7 +833,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
         ownerUsername: s.ownerUsername,
       }));
     const dynamicDealers: LocationPOI[] = (playerDealerships || [])
-      .filter((d) => String(d.stateId || '').toLowerCase() === normState)
+      .filter((d) => stateMatches(d.stateId))
       .map((d) => ({
         id: d.id,
         name: d.name,
@@ -877,8 +846,41 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
         isPlayerBuilt: true,
         ownerUsername: d.ownerUsername,
       }));
-    return [...base, ...dynamicSchools, ...dynamicDealers];
-  }, [activeStateId, playerSchools, playerDealerships]);
+    const dynamicAirports: LocationPOI[] = (playerAirports || [])
+      .filter((apt) => stateMatches(apt.stateId))
+      .map((apt) => ({
+        id: apt.id,
+        name: apt.name,
+        type: 'airport',
+        tagLabel:
+          apt.status === 'UNDER_CONSTRUCTION'
+            ? `AIRPORT CONSTRUCTION (${apt.iataCode})`
+            : `${apt.airlineName} · ${apt.iataCode}`,
+        x: Number(apt.x) || 24,
+        y: Number(apt.y) || 74,
+        desc: `${apt.tier.replace(/_/g, ' ').toUpperCase()} Airport · Owned by @${apt.ownerUsername}`,
+        floorsCount:
+          apt.tier === 'major_international'
+            ? 5
+            : apt.tier === 'international'
+            ? 4
+            : apt.tier === 'domestic'
+            ? 3
+            : 2,
+        constructionCompletesAt: apt.status === 'UNDER_CONSTRUCTION' ? Number(apt.completesAt) : undefined,
+        isPlayerBuilt: true,
+        ownerUsername: apt.ownerUsername,
+        airportTier: apt.tier,
+        airlineBrandColor: apt.brandColor,
+        airlineAccentColor: apt.accentColor,
+        airlineId: apt.airlineId,
+        airportIata: apt.iataCode,
+        parkedAircraftModels: (playerAircraft || [])
+          .filter((ac) => ac.homeAirportId === apt.id && ac.status !== 'IN_FLIGHT')
+          .map((ac) => `${ac.modelName} (${ac.tailNumber})`),
+      }));
+    return [...base, ...dynamicSchools, ...dynamicDealers, ...dynamicAirports];
+  }, [activeStateId, playerSchools, playerDealerships, playerAirports, playerAircraft]);
   const stateLandmarks = useMemo(() => getStateLandmarks(activeStateId), [activeStateId]);
 
   // Locations filtered by category and search
@@ -1981,360 +1983,59 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
       )}
 
       {/* =========================================================================
-          AIRPORT TERMINAL MODAL (DOMESTIC REAL FARES + INTERNATIONAL CORRIDORS)
+          AIRPORT TERMINAL MODAL (STRICTLY PLAYER-OWNED AIRLINE FLIGHTS)
           ========================================================================= */}
       {isAirportModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4">
-          <div className="w-full max-w-xl bg-zinc-950 border-2 border-sky-500/60 rounded-3xl p-5 sm:p-6 shadow-[0_0_50px_rgba(14,165,233,0.3)] text-left space-y-4 max-h-[90vh] overflow-y-auto">
-            {/* Modal Header */}
-            <div className="flex items-start justify-between pb-3 border-b border-zinc-800">
+          <div className="w-full max-w-2xl bg-zinc-950 border-2 border-sky-500/60 rounded-3xl p-4 sm:p-5 shadow-[0_0_50px_rgba(14,165,233,0.3)] text-left flex flex-col max-h-[90vh]">
+            <div className="flex items-start justify-between pb-3 border-b border-zinc-800 shrink-0">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-sky-950 border border-sky-400 flex items-center justify-center text-2xl shadow-inner">
-                  ✈️
+                <div className="w-10 h-10 rounded-2xl bg-sky-950 border border-sky-400 flex items-center justify-center text-sky-300">
+                  <Plane className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-white flex items-center gap-2">
-                    <span>{stateLandmarks.airportName}</span>
-                  </h3>
+                  <h3 className="text-base font-black text-white">{stateLandmarks.airportName}</h3>
                   <p className="text-xs text-sky-300 font-mono">
-                    Departure Terminal · Origin: {currentState.name} State ({STATE_AIRPORTS[currentState.id]?.iata || 'LOS'})
+                    {currentState.name} Terminal ({STATE_AIRPORTS[currentState.id]?.iata || 'LOS'}) · Live Player Airlines
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsAirportModalOpen(false)}
-                className="text-zinc-500 hover:text-white cursor-pointer p-1 rounded-xl hover:bg-zinc-900"
+                className="text-zinc-500 hover:text-white cursor-pointer p-1.5 rounded-xl hover:bg-zinc-900"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Wing Switcher Tabs: Domestic vs International */}
-            <div className="grid grid-cols-2 p-1 bg-zinc-900 border border-zinc-800 rounded-2xl">
-              <button
-                type="button"
-                onClick={() => setAirportModalTab('domestic')}
-                className={`py-2 text-xs font-black rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  airportModalTab === 'domestic'
-                    ? 'bg-sky-500 text-zinc-950 shadow-md font-black'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <span>🇳🇬 Domestic Flights (36 States)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setAirportModalTab('international')}
-                className={`py-2 text-xs font-black rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                  airportModalTab === 'international'
-                    ? 'bg-sky-500 text-zinc-950 shadow-md font-black'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <span>🌍 International Concourse (Japa)</span>
-              </button>
+            <div className="mt-3 flex-1 overflow-y-auto pr-1">
+              <PlayerFlightBookingApp
+                userProfile={userProfile}
+                currentStateId={currentState.id}
+                moneyNGN={effectiveNGN}
+                moneyCAD={effectiveCAD}
+                hasCanadaVisa={hasCanadaTravelClearance(userProfile)}
+                hasPrivateJet={hasLuxuryFleet}
+                privateJetName={userLuxuryVehicles[0] || 'Private Executive Jet'}
+                onUpdateUserProfile={(updated) => onUpdateUserProfile?.(updated)}
+                onOpenMyAirline={() => {
+                  setIsAirportModalOpen(false);
+                  setPhoneInitialApp('my_airline');
+                  setIsPhoneOpen(true);
+                }}
+                onShowToast={onShowToast}
+                triggerSound={triggerSound}
+                onBoardFlight={({ destState, airlineName, aircraftModel }) => {
+                  if (onUpdateStats) onUpdateStats({ happiness: 14, energy: -4 });
+                  triggerFlightWithSimulation(destState, 0, airlineName, aircraftModel);
+                }}
+                onCharterPrivateJet={(destState, fuelFeeNGN, jetName) => {
+                  if (onUpdateStats) onUpdateStats({ happiness: 50, energy: -5 });
+                  triggerFlightWithSimulation(destState, fuelFeeNGN, jetName, 'Private Executive Jet');
+                }}
+              />
             </div>
-
-            {/* TAB 1: DOMESTIC FLIGHTS */}
-            {airportModalTab === 'domestic' && (
-              <div className="space-y-4">
-                {/* Destination Selector */}
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-zinc-300 block">
-                    Choose Destination Airport (36 Nigerian States):
-                  </label>
-                  <select
-                    value={selectedFlightStateId}
-                    onChange={(e) => setSelectedFlightStateId(e.target.value)}
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded-2xl px-3.5 py-2.5 text-xs text-white cursor-pointer focus:outline-none focus:border-sky-400"
-                  >
-                    {NIGERIA_36_STATES_ALPHABETICAL.map((st) => {
-                      const isCurrent = st.id === currentState.id;
-                      return (
-                        <option
-                          key={st.id}
-                          value={st.id}
-                          disabled={isCurrent}
-                          className={isCurrent ? 'text-zinc-500 bg-zinc-950 font-bold' : ''}
-                        >
-                          {st.name} State {isCurrent ? '— (Current Location - Already Here / Unavailable)' : `— ${STATE_AIRPORTS[st.id]?.airportName || `${st.name} Airport`} (${STATE_AIRPORTS[st.id]?.iata || 'NGA'})`}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-
-                {/* Real Live Surge Notice if triggered by live player volume */}
-                {airportFlightDetails.isSurgeActive && (
-                  <div className="p-3 rounded-2xl bg-amber-950/70 border border-amber-500/60 text-amber-300 text-xs flex items-start gap-2 shadow-inner">
-                    <span className="text-base shrink-0">🔥</span>
-                    <div>
-                      <span className="font-black uppercase text-[10px] tracking-wide block">Peak Airspace Traffic Alert:</span>
-                      <p className="text-[11px] text-amber-200 mt-0.5">{airportFlightDetails.surgeReason}</p>
-                    </div>
-                  </div>
-                )}
-
-                {/* Airline Selection (5 Real Nigerian Carriers) */}
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-zinc-300 block">
-                    Select Commercial Carrier:
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {DOMESTIC_AIRLINES.map((carrier) => {
-                      const carrierFlight = calculateDomesticFlightDetails(
-                        currentState.id,
-                        selectedFlightStateId,
-                        carrier.id,
-                        liveCitizensCount
-                      );
-                      const isSelected = selectedAirlineId === carrier.id;
-                      return (
-                        <button
-                          key={carrier.id}
-                          type="button"
-                          onClick={() => setSelectedAirlineId(carrier.id)}
-                          className={`p-3 rounded-2xl border text-left cursor-pointer transition-all ${
-                            isSelected
-                              ? 'bg-sky-950/90 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950'
-                              : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-700'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-lg">{carrier.logo}</span>
-                            <span className="text-[9px] font-mono font-bold text-zinc-400">{carrier.multiplier}x</span>
-                          </div>
-                          <div className="text-xs font-black text-white mt-1">{carrier.name}</div>
-                          <div className="text-[10px] text-zinc-400 truncate">{carrier.aircraft}</div>
-                          <div className="text-xs font-mono text-emerald-400 font-black mt-1">
-                            {formatNaira(carrierFlight.totalFareNGN)}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Cabin Class Selection (All 4 Real Flying Plans: Economy, Premium Economy, Business, First Class) */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-zinc-300 block">
-                      Select Travel Cabin Class & Flying Plan:
-                    </label>
-                    <span className="text-[10px] text-amber-300 font-mono font-bold">4 Cabin Tiers</span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {FLIGHT_CABIN_CLASSES.map((cabin) => {
-                      const isSelected = selectedCabinClass === cabin.id;
-                      const cabinDetails = calculateDomesticFlightDetails(
-                        currentState.id,
-                        selectedFlightStateId,
-                        selectedAirlineId,
-                        liveCitizensCount,
-                        cabin.id
-                      );
-                      return (
-                        <button
-                          key={cabin.id}
-                          type="button"
-                          onClick={() => setSelectedCabinClass(cabin.id)}
-                          className={`p-3 rounded-2xl border text-left cursor-pointer transition-all ${
-                            isSelected
-                              ? 'bg-gradient-to-br from-amber-950/60 via-zinc-900 to-sky-950/60 border-amber-400 ring-2 ring-amber-400/40 shadow-xl'
-                              : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-700'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xl">{cabin.icon}</span>
-                              <div>
-                                <div className="text-xs font-black text-white flex items-center gap-1.5">
-                                  <span>{cabin.name}</span>
-                                  {isSelected && (
-                                    <span className="px-1.5 py-0.2 rounded bg-amber-400 text-black text-[8px] font-black uppercase">
-                                      Selected
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-zinc-400 font-mono">
-                                  Baggage: <span className="text-zinc-300 font-bold">{cabin.baggage}</span>
-                                </div>
-                              </div>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <span className="text-xs font-mono font-black text-emerald-400 block">
-                                {formatNaira(cabinDetails.totalFareNGN)}
-                              </span>
-                              <span className="text-[9px] font-mono text-amber-300">+{cabin.joyBonus} Joy</span>
-                            </div>
-                          </div>
-                          {/* Cabin perks */}
-                          <div className="mt-2 pt-2 border-t border-zinc-800/80 flex flex-wrap gap-1">
-                            {cabin.perks.slice(0, 3).map((perk, pIdx) => (
-                              <span
-                                key={pIdx}
-                                className="px-1.5 py-0.5 rounded-md bg-zinc-950/80 border border-zinc-800 text-[9px] text-zinc-300 font-sans"
-                              >
-                                {perk}
-                              </span>
-                            ))}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Flight Route & Ticket Summary */}
-                <div className="bg-zinc-900/90 rounded-2xl p-3.5 border border-zinc-800 space-y-2 font-mono">
-                  <div className="flex items-center justify-between text-xs border-b border-zinc-800 pb-2">
-                    <div>
-                      <span className="text-zinc-500 text-[10px] block">FLIGHT ROUTE</span>
-                      <span className="text-white font-bold">
-                        {STATE_AIRPORTS[currentState.id]?.iata || 'LOS'} ➔ {STATE_AIRPORTS[selectedFlightStateId]?.iata || 'ABV'}
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-zinc-500 text-[10px] block">AIR DISTANCE & TIME</span>
-                      <span className="text-sky-300 font-bold">
-                        {airportFlightDetails.distanceKm} km · {airportFlightDetails.flightTimeFormatted}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="text-[10px] text-zinc-400 block">TOTAL COMMERCIAL AIRFARE:</span>
-                      <span className="text-base font-black text-emerald-400">
-                        {formatNaira(airportFlightDetails.totalFareNGN)}
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-[10px] text-zinc-400 block">WALLET BALANCE:</span>
-                      <span className={`text-xs font-bold ${moneyNGN >= airportFlightDetails.totalFareNGN ? 'text-zinc-200' : 'text-rose-400'}`}>
-                        {formatNaira(moneyNGN)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Confirm Flight Button */}
-                <button
-                  type="button"
-                  onClick={handleConfirmFlightBooking}
-                  className="w-full py-3.5 bg-gradient-to-r from-sky-500 via-blue-500 to-sky-500 hover:brightness-110 text-black font-black text-sm rounded-2xl cursor-pointer shadow-xl shadow-sky-950/80 flex items-center justify-center gap-2 transition-all hover:scale-[1.01]"
-                >
-                  <Plane className="w-4 h-4 fill-black" />
-                  <span>Confirm & Board Flight ({formatNaira(airportFlightDetails.totalFareNGN)})</span>
-                </button>
-              </div>
-            )}
-
-            {/* TAB 2: INTERNATIONAL CONCOURSE (CANADA EXCLUSIVE CORRIDOR) */}
-            {airportModalTab === 'international' && (
-              <div className="space-y-3">
-                <div className="bg-red-950/50 border border-red-500/40 rounded-2xl p-3 text-xs text-red-200">
-                  <p className="font-bold flex items-center gap-1.5">
-                    <span>🇨🇦</span>
-                    <span>Direct Nigeria-to-Canada International Air Corridor</span>
-                  </p>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Canada is the active international destination. Obtain an IRCC Canada Visa &amp; Nigerian Passport to board direct flights.
-                  </p>
-                </div>
-
-                <div className="space-y-2.5">
-                  {INTERNATIONAL_DESTINATIONS.map((dest) => (
-                    <div
-                      key={dest.id}
-                      className="p-3.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-2xl">{dest.flag}</span>
-                          <div>
-                            <div className="text-xs font-black text-white flex items-center gap-2">
-                              <span>{dest.country}</span>
-                              <span className="text-zinc-400 font-mono text-[10px]">({dest.city})</span>
-                            </div>
-                            <div className="text-[10px] text-sky-300 font-mono">{dest.airport}</div>
-                          </div>
-                        </div>
-                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-mono font-black uppercase whitespace-nowrap">
-                          {dest.status.replace('_', ' ')}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2 text-[10px] font-mono bg-zinc-950/60 p-2 rounded-xl border border-zinc-800/80">
-                        <div>
-                          <span className="text-zinc-500 block">Flight Duration</span>
-                          <span className="text-zinc-200 font-bold">{dest.flightDuration}</span>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500 block">Ticket Price</span>
-                          <span className="text-amber-400 font-bold">{dest.priceDisplay}</span>
-                        </div>
-                      </div>
-
-                      <div className="text-[10px] text-zinc-400">{dest.desc}</div>
-                      <div className="text-[9px] text-zinc-500 font-mono">
-                        Requirements: {dest.visaRequirements}
-                      </div>
-
-                      {dest.id === 'canada' ? (
-                        <div className="pt-2 border-t border-zinc-800 flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!hasCanadaTravelClearance(userProfile)) {
-                                onShowToast('⛔ CBSA Clearance Blocked: Valid Canadian Visa, Study Permit, Work Permit, or PR Card required! Open phone to apply in Immigration App.');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              if (moneyNGN < 5000000) {
-                                onShowToast('Insufficient funds! Direct transatlantic flight to Canada costs ₦5,000,000.');
-                                triggerSound?.('alert');
-                                return;
-                              }
-                              if (onUpdateMoney) onUpdateMoney(-5000000);
-                              if (userProfile && onUpdateUserProfile) {
-                                const flightReceipt = {
-                                  id: `TX_AIR_CAN_${Date.now()}`,
-                                  title: 'Transatlantic Flight to Toronto Pearson (YYZ)',
-                                  category: 'flight' as const,
-                                  amount: 5000000,
-                                  date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-                                  type: 'debit' as const,
-                                  currency: 'NGN' as const,
-                                };
-                                onUpdateUserProfile({
-                                  ...userProfile,
-                                  receipts: [flightReceipt, ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : [])].slice(0, 500),
-                                });
-                              }
-                              triggerFlightWithSimulation(
-                                CANADA_STATE_DATA as any,
-                                5000000,
-                                'Air Canada / Air Peace Transatlantic Jet',
-                                'Boeing 787-9 Dreamliner'
-                              );
-                            }}
-                            className="px-4 py-2 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 hover:from-red-500 hover:to-rose-500 text-white font-black text-xs shadow-lg cursor-pointer hover:scale-105 active:scale-95 transition-all"
-                          >
-                            Book & Board Direct Flight (₦5,000,000)
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="pt-1 text-[9px] font-mono text-zinc-500">
-                          Status: Diplomatic aviation clearance and bilaterial route integration in progress.
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -2459,174 +2160,186 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
               </div>
             )}
 
-            {/* FLIGHT DETAILS */}
-            {(travelBookingModalState.id === 'canada' || travelBookingMode === 'plane') && travelModalFlightDetails && (
-              <div className="space-y-3 bg-zinc-900/90 p-4 rounded-2xl border border-zinc-800">
-                {/* Airline Selector / Banner */}
-                {travelBookingModalState.id === 'canada' ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-[10px] font-mono">
-                      <span className="text-zinc-400 uppercase font-bold">Select Transatlantic Carrier:</span>
-                      <span className="text-red-400 font-bold">🍁 6 Approved Carriers</span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                      {CANADA_AIRLINES.map((al) => (
-                        <button
-                          key={al.id}
-                          type="button"
-                          onClick={() => setSelectedAirlineId(al.id)}
-                          className={`p-2 rounded-xl border text-left cursor-pointer transition-all ${
-                            selectedAirlineId === al.id
-                              ? 'bg-red-950/70 border-red-500 ring-1 ring-red-400 shadow-md'
-                              : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-sm">{al.logo}</span>
-                            <div className="text-[11px] font-bold text-white truncate">{al.name}</div>
-                          </div>
-                          <div className="text-[9px] text-zinc-400 truncate">{al.aircraft}</div>
-                          <div className="text-[9px] text-emerald-400 font-mono font-bold mt-0.5">
-                            {formatNaira(calculateDomesticFlightDetails(currentState.id, travelBookingModalState.id, al.id, liveCitizensCount, selectedCabinClass).totalFareNGN)}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Cabin Class Selector for Canada */}
-                    <div className="pt-2 border-t border-zinc-800 space-y-1.5">
-                      <div className="flex items-center justify-between text-[10px] font-mono">
-                        <span className="text-zinc-400 uppercase font-bold">Cabin Class:</span>
-                        <span className="text-amber-300 font-bold">4 Flying Tiers</span>
+            {/* FLIGHT DETAILS — STRICTLY REAL PLAYER-OWNED AIRLINES */}
+            {(travelBookingModalState.id === 'canada' || travelBookingMode === 'plane') && (() => {
+              const chosenFlight =
+                matchingRoutePlayerFlights.find((f) => f.id === selectedTravelFlightId) ||
+                matchingRoutePlayerFlights[0] ||
+                null;
+              const isCurCAD = chosenFlight?.currency === 'CAD';
+              const ticketPrice = chosenFlight
+                ? Math.round(
+                    ((isCurCAD ? chosenFlight.cabinPricesCAD[selectedTravelCabin] : chosenFlight.cabinPricesNGN[selectedTravelCabin]) || 0) *
+                      (1 - (chosenFlight.promoDiscountPct || 0) / 100)
+                  )
+                : 0;
+              return (
+                <div className="space-y-3 bg-zinc-900/90 p-4 rounded-2xl border border-zinc-800">
+                  {matchingRoutePlayerFlights.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 text-center space-y-2.5">
+                      <Plane className="w-7 h-7 text-sky-400 mx-auto" />
+                      <div className="text-xs font-black text-white">
+                        No Player-Owned Flights Scheduled on {currentState.name} → {travelBookingModalState.name}
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {CANADA_CABIN_CLASSES.map((cb) => (
-                          <button
-                            key={cb.id}
-                            type="button"
-                            onClick={() => setSelectedCabinClass(cb.id)}
-                            className={`p-2 rounded-xl border text-left cursor-pointer transition-all ${
-                              selectedCabinClass === cb.id
-                                ? 'bg-amber-950/60 border-amber-400 ring-1 ring-amber-400 shadow-md'
-                                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-white flex items-center gap-1">
-                                <span>{cb.icon}</span>
-                                <span>{cb.name}</span>
+                      <p className="text-[11px] text-zinc-400">
+                        All commercial flights are operated strictly by real player-owned airlines. Establish your own airline or check other routes in Flight Exchange.
+                      </p>
+                      <div className="flex flex-wrap gap-2 justify-center pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTravelBookingModalState(null);
+                            setPreviewState(null);
+                            setPhoneInitialApp('flight');
+                            setIsPhoneOpen(true);
+                          }}
+                          className="px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 text-[11px] font-black cursor-pointer"
+                        >
+                          Open Flight Exchange
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTravelBookingModalState(null);
+                            setPreviewState(null);
+                            setPhoneInitialApp('my_airline');
+                            setIsPhoneOpen(true);
+                          }}
+                          className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-amber-300 text-[11px] font-black cursor-pointer border border-zinc-700"
+                        >
+                          Launch Airline (My Airline)
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] font-mono">
+                          <span className="text-zinc-400 uppercase font-bold">Real Player Airlines Operating This Corridor:</span>
+                          <span className="text-sky-400 font-bold">{matchingRoutePlayerFlights.length} Flight(s)</span>
+                        </div>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {matchingRoutePlayerFlights.map((flt) => {
+                            const isSel = chosenFlight?.id === flt.id;
+                            const baseP = flt.currency === 'CAD' ? flt.cabinPricesCAD[selectedTravelCabin] : flt.cabinPricesNGN[selectedTravelCabin];
+                            const finP = Math.round(baseP * (1 - (flt.promoDiscountPct || 0) / 100));
+                            return (
+                              <button
+                                key={flt.id}
+                                type="button"
+                                onClick={() => setSelectedTravelFlightId(flt.id)}
+                                className={`w-full p-2.5 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-2 ${
+                                  isSel ? 'bg-sky-950 border-sky-400 ring-1 ring-sky-400' : 'bg-zinc-950 border-zinc-800 text-zinc-300'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-black text-white truncate">
+                                    {flt.airlineLogo} {flt.airlineName} · <span className="font-mono text-sky-300">{flt.flightNumber}</span>
+                                  </div>
+                                  <div className="text-[10px] text-zinc-400 truncate">
+                                    by @{flt.ownerUsername} · {flt.aircraftModel} · {flt.departureTimeLabel}
+                                  </div>
+                                </div>
+                                <div className="text-right font-mono shrink-0">
+                                  <div className="text-xs font-black text-emerald-400 tabular-nums">
+                                    {flt.currency === 'CAD' ? `$${finP.toLocaleString()} CAD` : formatNaira(finP)}
+                                  </div>
+                                  <div className="text-[9px] text-zinc-400">★ {flt.airlineReputation}/100</div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {chosenFlight && (
+                        <>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                            {(['economy', 'premium_economy', 'business', 'first'] as CabinClassId[]).map((cb) => {
+                              const seatsLeft = Math.max(0, (chosenFlight.cabinTotalSeats[cb] || 0) - (chosenFlight.cabinBookedSeats[cb] || 0));
+                              return (
+                                <button
+                                  key={cb}
+                                  type="button"
+                                  disabled={seatsLeft <= 0}
+                                  onClick={() => setSelectedTravelCabin(cb)}
+                                  className={`p-1.5 rounded-lg border text-left cursor-pointer text-[10px] disabled:opacity-40 ${
+                                    selectedTravelCabin === cb
+                                      ? 'bg-sky-950 border-sky-400 text-white font-bold'
+                                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                                  }`}
+                                >
+                                  <div className="truncate">{CABIN_META[cb]?.label || cb}</div>
+                                  <div className="text-[9px] font-mono text-emerald-400">{seatsLeft} seats</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex items-center justify-between text-xs border-b border-zinc-800 pb-2 font-mono">
+                            <div>
+                              <span className="text-zinc-500 text-[10px] block">ROUTE</span>
+                              <span className="text-white font-bold">
+                                {chosenFlight.originIata} → {chosenFlight.destinationIata}
                               </span>
-                              <span className="text-[9px] font-mono text-amber-300 font-bold">+{cb.joyBonus} Joy</span>
                             </div>
-                            <div className="text-[9px] text-zinc-400 font-mono mt-0.5 truncate">{cb.baggage}</div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {DOMESTIC_AIRLINES.slice(0, 3).map((al) => (
-                        <button
-                          key={al.id}
-                          type="button"
-                          onClick={() => setSelectedAirlineId(al.id)}
-                          className={`p-2 rounded-xl border text-left cursor-pointer transition-all ${
-                            selectedAirlineId === al.id
-                              ? 'bg-sky-950 border-sky-400 ring-1 ring-sky-400'
-                              : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                          }`}
-                        >
-                          <div className="text-xs font-bold text-white">{al.name}</div>
-                          <div className="text-[9px] text-sky-400 font-mono font-bold mt-0.5">
-                            {formatNaira(calculateDomesticFlightDetails(currentState.id, travelBookingModalState.id, al.id, liveCitizensCount, selectedCabinClass).totalFareNGN)}
+                            <div className="text-right">
+                              <span className="text-zinc-500 text-[10px] block">DISTANCE · DURATION</span>
+                              <span className="text-sky-300 font-bold">
+                                {chosenFlight.distanceKm} km · {chosenFlight.flightDurationMinutes}m
+                              </span>
+                            </div>
                           </div>
-                        </button>
-                      ))}
-                    </div>
 
-                    {/* Cabin Class Selector for Domestic */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
-                      {FLIGHT_CABIN_CLASSES.map((cb) => (
-                        <button
-                          key={cb.id}
-                          type="button"
-                          onClick={() => setSelectedCabinClass(cb.id)}
-                          className={`p-1.5 rounded-lg border text-left cursor-pointer transition-all text-[10px] ${
-                            selectedCabinClass === cb.id
-                              ? 'bg-sky-950 border-sky-400 text-white font-bold'
-                              : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                          }`}
-                        >
-                          <div className="truncate">{cb.icon} {cb.name}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                          {travelBookingModalState.id === 'canada' && (
+                            <div className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-[10px]">
+                              {hasCanadaTravelClearance(userProfile) ? (
+                                <span className="text-emerald-400 font-bold flex items-center gap-1">
+                                  <Check className="w-3.5 h-3.5" /> CBSA Clearance: Valid Canadian travel documents verified.
+                                </span>
+                              ) : (
+                                <span className="text-amber-400 font-bold flex items-center gap-1">
+                                  <AlertTriangle className="w-3.5 h-3.5" /> Valid Canadian Visa or Permit required in Immigration App.
+                                </span>
+                              )}
+                            </div>
+                          )}
 
-                <div className="flex items-center justify-between text-xs border-b border-zinc-800 pb-2 font-mono">
-                  <div>
-                    <span className="text-zinc-500 text-[10px] block">AIR ROUTE</span>
-                    <span className="text-white font-bold">
-                      {STATE_AIRPORTS[currentState.id]?.iata || 'LOS'} ➔ {travelBookingModalState.id === 'canada' ? 'YYZ (Toronto)' : (STATE_AIRPORTS[travelBookingModalState.id]?.iata || 'ABV')}
-                    </span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-zinc-500 text-[10px] block">FLIGHT TIME</span>
-                    <span className="text-sky-300 font-bold">
-                      {travelModalFlightDetails.distanceKm} km · {travelModalFlightDetails.flightTimeFormatted}
-                    </span>
-                  </div>
+                          <div className="flex items-center justify-between font-mono">
+                            <div>
+                              <span className="text-[10px] text-zinc-400 block">TICKET FARE:</span>
+                              <span className="text-lg font-black text-emerald-400 tabular-nums">
+                                {isCurCAD ? `$${ticketPrice.toLocaleString()} CAD` : formatNaira(ticketPrice)}
+                              </span>
+                            </div>
+                            <div className="text-right">
+                              <span className="text-[10px] text-zinc-400 block">YOUR WALLET:</span>
+                              <span className="text-xs font-bold text-zinc-200 tabular-nums">
+                                {isCurCAD ? `$${effectiveCAD.toLocaleString()} CAD` : formatNaira(effectiveNGN)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isBookingRouteFlight}
+                            onClick={() => handleConfirmStateTravel('plane')}
+                            className="w-full py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 disabled:opacity-50 text-black font-black text-xs rounded-xl cursor-pointer shadow-lg flex items-center justify-center gap-2"
+                          >
+                            <Plane className="w-4 h-4 fill-black" />
+                            <span>
+                              {isBookingRouteFlight
+                                ? 'Booking & Boarding...'
+                                : `Book Ticket & Board ${chosenFlight.airlineName} (${isCurCAD ? `$${ticketPrice.toLocaleString()} CAD` : formatNaira(ticketPrice)})`}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
                 </div>
-
-                {/* Canada Document Status Notice */}
-                {travelBookingModalState.id === 'canada' && (
-                  <div className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-[10px]">
-                    {hasCanadaTravelClearance(userProfile) ? (
-                      <span className="text-emerald-400 font-bold flex items-center gap-1">
-                        <Check className="w-3.5 h-3.5" /> CBSA Clearance: Valid Canadian travel documents verified!
-                      </span>
-                    ) : (
-                      <span className="text-amber-400 font-bold flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5" /> CBSA Requirement: Valid Canadian Visa, Study Permit, Work Permit, or PR Card required. Apply in Immigration App on your phone.
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between font-mono">
-                  <div>
-                    <span className="text-[10px] text-zinc-400 block">
-                      {travelBookingModalState.id === 'canada' ? 'TRANSATLANTIC FARE:' : 'DOMESTIC TICKET PRICE:'}
-                    </span>
-                    <span className="text-lg font-black text-emerald-400">
-                      {formatNaira(travelModalFlightDetails.totalFareNGN)}
-                    </span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[10px] text-zinc-400 block">YOUR WALLET:</span>
-                    <span className={`text-xs font-bold ${moneyNGN >= travelModalFlightDetails.totalFareNGN ? 'text-zinc-200' : 'text-rose-400'}`}>
-                      {formatNaira(moneyNGN)}
-                    </span>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => handleConfirmStateTravel('plane')}
-                  className="w-full py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-black font-black text-xs rounded-xl cursor-pointer shadow-lg shadow-sky-950/80 flex items-center justify-center gap-2 mt-2"
-                >
-                  <Plane className="w-4 h-4 fill-black" />
-                  <span>
-                    {travelBookingModalState.id === 'canada'
-                      ? `Board Transatlantic Flight & Fly to Canada (${formatNaira(travelModalFlightDetails.totalFareNGN)})`
-                      : `Board Flight & Fly to ${travelBookingModalState.name} (${formatNaira(travelModalFlightDetails.totalFareNGN)})`}
-                  </span>
-                </button>
-              </div>
-            )}
+              );
+            })()}
 
             {/* PRIVATE FLEET DETAILS (JET / HELICOPTER / YACHT) */}
             {hasLuxuryFleet && travelBookingMode === 'private' && (
@@ -2764,10 +2477,14 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
               <div className="space-y-3">
                 <div className="p-3.5 rounded-2xl bg-amber-950/60 border border-amber-500/40 space-y-1.5">
                   <div className="text-xs font-black text-amber-300">
-                    Campus Construction in Progress
+                    {pendingCommuteTarget.type === 'airport'
+                      ? 'Airport Construction in Progress'
+                      : 'Campus Construction in Progress'}
                   </div>
                   <p className="text-xs text-zinc-300">
-                    Contractors are finishing this 3D school building. It will open for tours, lectures, and student enrollment in{' '}
+                    {pendingCommuteTarget.type === 'airport'
+                      ? 'Civil engineers are paving the runway and outfitting the terminal. Operations open in '
+                      : 'Contractors are finishing this 3D school building. It will open in '}
                     <span className="font-mono font-bold text-white">
                       {Math.max(1, Math.ceil((pendingCommuteTarget.constructionCompletesAt - Date.now()) / 1000))}s
                     </span>.
@@ -2776,13 +2493,16 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const isApt = pendingCommuteTarget.type === 'airport';
                     setPendingCommuteTarget(null);
-                    setPhoneInitialApp('my_school');
+                    setPhoneInitialApp(isApt ? 'my_airline' : 'my_school');
                     setIsPhoneOpen(true);
                   }}
                   className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs cursor-pointer"
                 >
-                  Track Live Build Timer in My School App
+                  {pendingCommuteTarget.type === 'airport'
+                    ? 'Track Live Build Timer in My Airline App'
+                    : 'Track Live Build Timer in My School App'}
                 </button>
               </div>
             ) : pendingCommuteTarget.type === 'home' ? (
@@ -2854,6 +2574,14 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
               app === 'bank' ? 'banking' : app === 'properties' ? 'houses' : app;
             setPhoneInitialApp(mappedApp);
             setIsPhoneOpen(true);
+          }}
+          onBoardAirlineFlight={({ destStateId, airlineName, aircraftModel }) => {
+            setActiveInteriorLocation(null);
+            const target =
+              destStateId === 'canada'
+                ? CANADA_STATE_DATA
+                : NIGERIA_36_STATES_ALPHABETICAL.find((s) => s.id === destStateId) || CANADA_STATE_DATA;
+            triggerFlightWithSimulation(target as StateData, 0, airlineName, aircraftModel);
           }}
           onOpenLaptopOS={() => {
             setActiveInteriorLocation(null);
