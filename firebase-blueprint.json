@@ -685,6 +685,59 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "ownerUsername", "name", "tagline", "brandColor", "tierId", "tierName", "floorsCount", "stateId", "x", "y", "currency", "showroomLevel", "maxSlots", "totalRevenueNGN", "totalRevenueCAD", "totalSoldCount", "inventory", "visibility", "createdAt", "updatedAt"]
+    },
+    "HotelBooking": {
+      "title": "HotelBooking",
+      "description": "Private guest reservation and check-in/out lifecycle record for NPC-operated hotels.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "hotelId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "regionId": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "country": { "type": "string", "enum": ["nigeria", "canada"] },
+        "currency": { "type": "string", "enum": ["NGN", "CAD"] },
+        "roomId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "roomType": { "type": "string", "enum": ["standard", "double", "deluxe", "executive_suite", "presidential_suite"] },
+        "roomLabel": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "checkInDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "checkOutDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "nights": { "type": "number" },
+        "pricePerNight": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "cancellationPolicy": { "type": "string", "enum": ["FLEXIBLE_FREE", "MODERATE_70", "STRICT_50"] },
+        "refundAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["UPCOMING", "CHECKED_IN", "COMPLETED", "CANCELLED"] },
+        "checkedInAt": { "type": "string", "format": "date-time" },
+        "checkedOutAt": { "type": "string", "format": "date-time" },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "guestUid", "guestUsername", "hotelId", "hotelName", "regionId", "city", "country", "currency", "roomId", "roomNumber", "roomType", "roomLabel", "checkInDate", "checkOutDate", "nights", "pricePerNight", "totalCost", "cancellationPolicy", "refundAmount", "status", "createdAt", "updatedAt"]
+    },
+    "HotelRoomLock": {
+      "title": "HotelRoomLock",
+      "description": "Zero-PII global availability index preventing double-booked overlapping dates on the same physical hotel room.",
+      "type": "object",
+      "properties": {
+        "lockId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "roomType": { "type": "string", "enum": ["standard", "double", "deluxe", "executive_suite", "presidential_suite"] },
+        "checkInDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "checkOutDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["UPCOMING", "CHECKED_IN", "COMPLETED", "CANCELLED"] },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lockId", "bookingId", "guestUid", "hotelId", "roomId", "roomType", "checkInDate", "checkOutDate", "status", "visibility", "updatedAt"]
     }
   },
   "firestore": {
@@ -735,6 +788,14 @@
     "/world_dealerships/{dealershipId}": {
       "schema": { "$ref": "#/entities/WorldDealership" },
       "description": "Global registry of real citizen-established dealerships across all servers."
+    },
+    "/hotel_bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/HotelBooking" },
+      "description": "Private hotel booking and check-in/out records owned by each verified guest citizen."
+    },
+    "/hotel_room_locks/{lockId}": {
+      "schema": { "$ref": "#/entities/HotelRoomLock" },
+      "description": "Zero-PII global availability index synced atomically with hotel_bookings to prevent room double-booking."
     }
   }
 }

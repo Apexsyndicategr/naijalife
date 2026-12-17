@@ -123,7 +123,7 @@ export interface UserDocument {
 export interface BankReceipt {
   id: string;
   title: string;
-  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle' | 'street_encounter';
+  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle' | 'street_encounter' | 'hotel';
   amount: number;
   date: string;
   type: 'debit' | 'credit';
@@ -375,3 +375,115 @@ export interface FurnitureItem {
     happiness?: number;
   };
 }
+
+export type HotelCategory = 'budget' | 'standard' | 'business' | 'luxury' | 'five_star';
+
+export type HotelRoomType =
+  | 'standard'
+  | 'double'
+  | 'deluxe'
+  | 'executive_suite'
+  | 'presidential_suite';
+
+export type HotelFacilityId =
+  | 'wifi'
+  | 'parking'
+  | 'restaurant'
+  | 'bar'
+  | 'pool'
+  | 'gym'
+  | 'spa'
+  | 'business_center'
+  | 'airport_shuttle'
+  | 'room_service';
+
+export type HotelCancellationPolicy = 'FLEXIBLE_FREE' | 'MODERATE_70' | 'STRICT_50';
+
+export type HotelBookingStatus = 'UPCOMING' | 'CHECKED_IN' | 'COMPLETED' | 'CANCELLED';
+
+export interface HotelRoomUnit {
+  roomId: string;
+  roomNumber: string;
+  roomType: HotelRoomType;
+  label: string;
+  floor: number;
+  maxGuests: number;
+  bedConfig: string;
+  sizeSqm: number;
+  pricePerNightNGN: number;
+  pricePerNightCAD: number;
+  perks: string[];
+}
+
+export interface HotelListing {
+  id: string;
+  name: string;
+  shortName: string;
+  country: 'nigeria' | 'canada';
+  regionId: string;
+  regionName: string;
+  city: string;
+  district: string;
+  address: string;
+  currency: 'NGN' | 'CAD';
+  starRating: 1 | 2 | 3 | 4 | 5;
+  category: HotelCategory;
+  description: string;
+  architecturalStyle: 'urban_inn' | 'boutique_villa' | 'glass_tower' | 'coastal_resort' | 'palace_crown' | 'alpine_lodge';
+  primaryColorHex: string;
+  accentColorHex: string;
+  floorsCount: number;
+  mapX: number;
+  mapY: number;
+  checkInTime: string;
+  checkOutTime: string;
+  cancellationPolicy: HotelCancellationPolicy;
+  cancellationSummary: string;
+  facilities: HotelFacilityId[];
+  rooms: HotelRoomUnit[];
+  featured?: boolean;
+}
+
+export interface HotelBooking {
+  bookingId: string;
+  guestUid: string;
+  guestUsername: string;
+  hotelId: string;
+  hotelName: string;
+  regionId: string;
+  city: string;
+  country: 'nigeria' | 'canada';
+  currency: 'NGN' | 'CAD';
+  roomId: string;
+  roomNumber: string;
+  roomType: HotelRoomType;
+  roomLabel: string;
+  checkInDate: string;
+  checkOutDate: string;
+  nights: number;
+  pricePerNight: number;
+  totalCost: number;
+  cancellationPolicy: HotelCancellationPolicy;
+  refundAmount: number;
+  status: HotelBookingStatus;
+  checkedInAt?: string;
+  checkedOutAt?: string;
+  cancelledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HotelRoomLock {
+  lockId: string;
+  bookingId: string;
+  guestUid: string;
+  hotelId: string;
+  roomId: string;
+  roomType: HotelRoomType;
+  checkInDate: string;
+  checkOutDate: string;
+  status: HotelBookingStatus;
+  visibility: 'public';
+  updatedAt: string;
+}
+

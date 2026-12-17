@@ -2843,6 +2843,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           location={activeInteriorLocation}
           userProfile={userProfile}
           activeHome={activeHome}
+          currentStateId={currentState.id}
           onExit={() => setActiveInteriorLocation(null)}
           onUpdateStats={onUpdateStats || (() => {})}
           onUpdateMoney={onUpdateMoney}

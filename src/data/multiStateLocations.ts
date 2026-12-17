@@ -7,6 +7,7 @@ import { LocationPOI } from '../types/game';
 import { MAP_100_LOCATIONS } from './mapLocations100';
 import { NIGERIA_36_STATES_ALPHABETICAL } from './stateLocationsData';
 import { CANADA_150_LOCATIONS } from './canadaLocations150';
+import { getStateHotelPOIs } from './hotelsCatalog';
 
 // Landmark definitions for state maps
 export interface StateLandmarkTheme {
@@ -316,32 +317,97 @@ const STATE_POI_TEMPLATES: { nameSuffix: string; type: LocationPOI['type']; tag:
   { nameSuffix: 'Premier Auto Dealership & Clean Title Showroom', type: 'dealership', tag: 'Auto Showroom', desc: 'Imported SUV showroom and certified diagnostic inspection yard.', floors: 1 },
 ];
 
-// Helper to get exactly 98 real-life locations for ANY state
-export function getStateLocations(stateId: string): LocationPOI[] {
-  const sid = stateId?.toLowerCase() || 'lagos';
-  if (sid === 'canada') {
-    // Return all 150 authentic Canadian real-life locations
-    return CANADA_150_LOCATIONS;
-  }
-  if (sid === 'lagos') {
-    // Return all 98 authentic Lagos locations from MAP_100_LOCATIONS
-    return MAP_100_LOCATIONS.slice(0, 98);
+const STATE_NON_HOTEL_TEMPLATES = STATE_POI_TEMPLATES.filter((t) => t.type !== 'hotel');
+
+function findFreeCoord(
+  preferredX: number | undefined,
+  preferredY: number | undefined,
+  occupied: LocationPOI[],
+  fallbackSlots: Array<{ x: number; y: number }>
+): { x: number; y: number } {
+  const isClear = (cx: number, cy: number) => {
+    if (cx <= 32 && cy >= 79) return false;
+    if (cx >= 12 && cx <= 30 && cy >= 20 && cy <= 36) return false;
+    if (cx <= 11 && cy >= 24 && cy <= 42) return false;
+    if (cx >= 88 && cy >= 28 && cy <= 48) return false;
+    return !occupied.some((o) => Math.abs(o.x - cx) < 3.5 && Math.abs(o.y - cy) < 3.5);
+  };
+
+  if (
+    typeof preferredX === 'number' &&
+    typeof preferredY === 'number' &&
+    preferredX > 3 &&
+    preferredY > 3 &&
+    isClear(preferredX, preferredY)
+  ) {
+    return { x: preferredX, y: preferredY };
   }
 
-  // Base authentic locations
+  for (const s of fallbackSlots) {
+    if (isClear(s.x, s.y)) return { x: s.x, y: s.y };
+  }
+
+  // Spiral scan fallback for dense maps like Canada
+  for (let y = 8; y <= 92; y += 5) {
+    for (let x = 8; x <= 92; x += 5) {
+      if (isClear(x, y)) return { x, y };
+    }
+  }
+  return { x: preferredX || 50, y: preferredY || 50 };
+}
+
+// Helper to get authentic regional locations (with all regional NPC-run hotels physically placed on the map)
+export function getStateLocations(stateId: string): LocationPOI[] {
+  const sidRaw = stateId?.toLowerCase() || 'lagos';
+  const sid = sidRaw === 'abuja' || sidRaw === 'fct_abuja' ? 'fct' : sidRaw;
+  const catalogHotels = getStateHotelPOIs(sid);
+
+  if (sid === 'canada') {
+    const baseCanada = [...CANADA_150_LOCATIONS];
+    const existingIds = new Set(baseCanada.map((l) => l.id));
+    for (const hotelPoi of catalogHotels) {
+      if (existingIds.has(hotelPoi.id)) continue;
+      const pos = findFreeCoord(hotelPoi.x, hotelPoi.y, baseCanada, ALL_98_SLOTS);
+      baseCanada.push({
+        ...hotelPoi,
+        x: pos.x,
+        y: pos.y,
+      });
+      existingIds.add(hotelPoi.id);
+    }
+    return baseCanada;
+  }
+
+  if (sid === 'lagos') {
+    const baseLagos = MAP_100_LOCATIONS.slice(0, 98);
+    const existingIds = new Set(baseLagos.map((l) => l.id));
+    for (const hotelPoi of catalogHotels) {
+      if (existingIds.has(hotelPoi.id)) continue;
+      const pos = findFreeCoord(hotelPoi.x, hotelPoi.y, baseLagos, ALL_98_SLOTS);
+      baseLagos.push({
+        ...hotelPoi,
+        x: pos.x,
+        y: pos.y,
+      });
+      existingIds.add(hotelPoi.id);
+    }
+    return baseLagos;
+  }
+
+  // Base authentic non-hotel locations (catalogHotels supply all physical hotels per state)
   let baseLocations: LocationPOI[] = [];
-  if (sid === 'fct' || sid === 'fct_abuja' || sid === 'abuja') {
-    baseLocations = ABUJA_LOCATIONS;
+  if (sid === 'fct') {
+    baseLocations = ABUJA_LOCATIONS.filter((l) => l.type !== 'hotel');
   } else if (sid === 'imo') {
-    baseLocations = IMO_LOCATIONS;
+    baseLocations = IMO_LOCATIONS.filter((l) => l.type !== 'hotel');
   } else if (sid === 'rivers') {
-    baseLocations = RIVERS_LOCATIONS;
+    baseLocations = RIVERS_LOCATIONS.filter((l) => l.type !== 'hotel');
   } else if (sid === 'kano') {
-    baseLocations = KANO_LOCATIONS;
+    baseLocations = KANO_LOCATIONS.filter((l) => l.type !== 'hotel');
   } else {
     const stateData = NIGERIA_36_STATES_ALPHABETICAL.find((s) => s.id === sid);
     if (stateData && stateData.locations) {
-      baseLocations = stateData.locations;
+      baseLocations = stateData.locations.filter((l) => l.type !== 'hotel');
     }
   }
 
@@ -365,41 +431,55 @@ export function getStateLocations(stateId: string): LocationPOI[] {
 
   const finalLocations: LocationPOI[] = [];
 
-  // 1. Add base authentic locations with coordinates assigned and unique state naming
-  baseLocations.forEach((loc, idx) => {
-    if (idx < 98) {
-      const slot = ALL_98_SLOTS[idx];
-      const uniqueName = loc.name.includes(stateName) || loc.name.includes(capitalName)
-        ? loc.name
-        : `${loc.name} (${capitalName}, ${stateName})`;
+  // 1. Place all 5+ state catalog hotels first with their canonical catalog IDs
+  for (const hotelPoi of catalogHotels) {
+    const pos = findFreeCoord(hotelPoi.x, hotelPoi.y, finalLocations, ALL_98_SLOTS);
+    finalLocations.push({
+      ...hotelPoi,
+      x: pos.x,
+      y: pos.y,
+    });
+  }
+
+  // 2. Add base authentic civic/commercial locations with non-overlapping coordinates
+  baseLocations.forEach((loc) => {
+    if (finalLocations.length < 98) {
+      const uniqueName =
+        loc.name.includes(stateName) || loc.name.includes(capitalName)
+          ? loc.name
+          : `${loc.name} (${capitalName}, ${stateName})`;
+      const pos = findFreeCoord(loc.x, loc.y, finalLocations, ALL_98_SLOTS);
       finalLocations.push({
         ...loc,
         id: loc.id.startsWith(sid) ? loc.id : `${sid}_${loc.id}`,
         name: uniqueName,
-        x: loc.x && loc.x > 0 ? loc.x : slot.x,
-        y: loc.y && loc.y > 0 ? loc.y : slot.y,
+        x: pos.x,
+        y: pos.y,
       });
     }
   });
 
-  // 2. Fill remaining slots up to exactly 98 locations
+  // 3. Fill remaining slots up to 98 locations using non-hotel templates
+  let slotCursor = 0;
   while (finalLocations.length < 98) {
     const idx = finalLocations.length;
-    const slot = ALL_98_SLOTS[idx];
-    const tmpl = STATE_POI_TEMPLATES[idx % STATE_POI_TEMPLATES.length];
+    const slot = ALL_98_SLOTS[(idx + slotCursor) % ALL_98_SLOTS.length];
+    const pos = findFreeCoord(slot.x, slot.y, finalLocations, ALL_98_SLOTS);
+    const tmpl = STATE_NON_HOTEL_TEMPLATES[idx % STATE_NON_HOTEL_TEMPLATES.length];
     const district = districtList[idx % districtList.length];
-    const iteration = Math.floor(idx / STATE_POI_TEMPLATES.length) + 1;
+    const iteration = Math.floor(idx / STATE_NON_HOTEL_TEMPLATES.length) + 1;
 
     finalLocations.push({
       id: `${sid}_poi_${idx + 1}`,
       name: `${stateName} (${district}) ${tmpl.nameSuffix}${iteration > 1 ? ` No. ${iteration}` : ''}`,
       type: tmpl.type,
       tagLabel: tmpl.tag,
-      x: slot.x,
-      y: slot.y,
+      x: pos.x,
+      y: pos.y,
       desc: `${tmpl.desc} Situated within the active civic district of ${district}, ${stateName} State.`,
       floorsCount: tmpl.floors,
     });
+    slotCursor += 1;
   }
 
   return finalLocations;

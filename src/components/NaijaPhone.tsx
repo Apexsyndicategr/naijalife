@@ -197,6 +197,7 @@ import { InventoryPhoneApp } from './InventoryPhoneApp';
 import { MySchoolPhoneApp } from './MySchoolPhoneApp';
 import { MyDealershipPhoneApp } from './MyDealershipPhoneApp';
 import { BankPhoneApp } from './BankPhoneApp';
+import { HotelsPhoneApp } from './HotelsPhoneApp';
 import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog';
 import { safeFetchApiJson } from '../utils/staticApiFallback';
 import { LaptopBrandArt } from './LaptopBrandArt';
@@ -350,6 +351,7 @@ export type PhoneAppType =
   | 'banking'
   | 'my_school'
   | 'my_dealership'
+  | 'hotels'
   | 'houses'
   | 'cars'
   | 'luxury'
@@ -1531,6 +1533,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 ? 'MY SCHOOL'
                 : currentApp === 'my_dealership'
                 ? 'MY DEALERSHIP'
+                : currentApp === 'hotels'
+                ? 'HOTELS & RESORTS'
                 : currentApp === 'family'
                 ? 'FAMILY'
                 : currentApp.toUpperCase()}
@@ -1705,6 +1709,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             <Home className="w-6 h-6 text-white drop-shadow" />
                           </div>
                           <span className="text-[10px] font-bold text-zinc-200 group-hover:text-emerald-300 transition-colors">Houses</span>
+                        </div>
+
+                        <div onClick={() => setCurrentApp('hotels')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-amber-500 via-amber-600 to-emerald-950 flex items-center justify-center group-hover:scale-108 transition-transform border border-amber-300/40`}>
+                            <Bed className="w-6 h-6 text-white drop-shadow" />
+                          </div>
+                          <span className="text-[10px] font-bold text-amber-300 group-hover:text-amber-200 transition-colors">Hotels</span>
                         </div>
 
                         <div onClick={() => setCurrentApp('cars')} className="flex flex-col items-center gap-1 cursor-pointer group">
@@ -1903,6 +1914,19 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 onVehiclePurchased={onAcquireDealershipVehicle}
                 onShowToast={onShowToast}
                 onFlyToLocation={onFlyToMapCoord}
+                triggerSound={triggerSound}
+              />
+            )}
+
+            {currentApp === 'hotels' && (
+              <HotelsPhoneApp
+                userProfile={userProfile}
+                moneyNGN={getEffectiveNGN()}
+                currentStateId={activeStateKey}
+                persistProfileUpdate={persistProfileUpdate}
+                onShowToast={onShowToast}
+                onLogAction={onLogAction}
+                onFlyToMapCoord={onFlyToMapCoord}
                 triggerSound={triggerSound}
               />
             )}

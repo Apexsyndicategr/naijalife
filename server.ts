@@ -34,6 +34,7 @@ import { getWatClock } from './src/server/watTime.ts';
 import { schoolEngine } from './src/server/schoolEngine.ts';
 import { dealershipEngine } from './src/server/dealershipEngine.ts';
 import { BANK_CATALOG, bankingEngine } from './src/server/bankingEngine.ts';
+import { hotelEngine } from './src/server/hotelEngine.ts';
 import {
   OWNER_INITIAL_CAD_CENTS,
   OWNER_INITIAL_NGN_KOBO,
@@ -3175,6 +3176,101 @@ app.post('/api/encounters/world-event/join', async (req, res) => {
   }
   const sharedEvent = streetEncountersEngine.joinSharedWorldEvent({ stateId, username });
   return res.json({ success: true, sharedEvent });
+});
+
+// ---- NPC-RUN HOTELS BOOKING & ROOM LOCKS ----
+app.get('/api/hotels/state', async (req, res) => {
+  const hotelId = req.query?.hotelId ? String(req.query.hotelId).trim() : undefined;
+  const tokenRes = req.headers.authorization ? await verifyFirebaseIdToken(req) : { ok: false };
+  const uid = tokenRes.ok && tokenRes.user ? tokenRes.user.uid : undefined;
+  const data = hotelEngine.getState({ hotelId, uid });
+  return res.json({ success: true, ...data });
+});
+
+app.post('/api/hotels/book', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required to book a hotel room.' });
+  }
+  const acc = await ensureBackendAccount(tokenRes.user);
+  const result = hotelEngine.bookRoom({
+    uid: tokenRes.user.uid,
+    username: acc?.username || 'Citizen',
+    hotelId: String(req.body?.hotelId || ''),
+    roomId: String(req.body?.roomId || ''),
+    checkInDate: String(req.body?.checkInDate || ''),
+    checkOutDate: String(req.body?.checkOutDate || ''),
+    requestId: req.body?.requestId,
+    economy: economyEngine,
+  });
+  if (!result.ok) {
+    return res.status(400).json({ error: result.error || 'Booking failed.' });
+  }
+  return res.json({
+    success: true,
+    duplicate: Boolean(result.duplicate),
+    booking: result.booking,
+    lock: result.lock,
+    account: result.account,
+    receipt: result.receipt,
+  });
+});
+
+app.post('/api/hotels/checkin', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required to check in.' });
+  }
+  const result = hotelEngine.checkIn({
+    uid: tokenRes.user.uid,
+    bookingId: String(req.body?.bookingId || ''),
+  });
+  if (!result.ok) {
+    return res.status(400).json({ error: result.error || 'Check-in failed.' });
+  }
+  return res.json({ success: true, booking: result.booking, lock: result.lock });
+});
+
+app.post('/api/hotels/checkout', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required to check out.' });
+  }
+  const result = hotelEngine.checkOut({
+    uid: tokenRes.user.uid,
+    bookingId: String(req.body?.bookingId || ''),
+  });
+  if (!result.ok) {
+    return res.status(400).json({ error: result.error || 'Check-out failed.' });
+  }
+  return res.json({ success: true, booking: result.booking, lock: result.lock });
+});
+
+app.post('/api/hotels/cancel', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required to cancel booking.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const result = hotelEngine.cancelBooking({
+    uid: tokenRes.user.uid,
+    bookingId: String(req.body?.bookingId || ''),
+    requestId: req.body?.requestId,
+    economy: economyEngine,
+  });
+  if (!result.ok) {
+    return res.status(400).json({ error: result.error || 'Cancellation failed.' });
+  }
+  return res.json({
+    success: true,
+    duplicate: Boolean(result.duplicate),
+    booking: result.booking,
+    lock: result.lock,
+    refundMajor: result.refundMajor,
+    refundPct: result.refundPct,
+    account: result.account,
+    receipt: result.receipt,
+  });
 });
 
 // Real-time meteorological cache (keyed by lat/lon, 10-min TTL)

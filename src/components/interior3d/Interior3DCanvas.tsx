@@ -647,6 +647,62 @@ function createPropMesh(spec: InteractivePropSpec, accentHex: number): THREE.Gro
     display.position.set(0, 1.0, -0.145);
     display.rotation.x = -0.22;
     g.add(tabletop, baseDeck, keyboard, lid, display);
+  } else if (t === 'pool_deck') {
+    const coping = new THREE.Mesh(new THREE.BoxGeometry(spec.w, 0.24, spec.d), brightMat);
+    coping.position.y = 0.12;
+    const water = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.w - 0.55, 0.18, spec.d - 0.55),
+      new THREE.MeshStandardMaterial({
+        color: 0x0ea5e9,
+        emissive: 0x0369a1,
+        emissiveIntensity: 0.45,
+        roughness: 0.12,
+        transparent: true,
+        opacity: 0.86,
+      })
+    );
+    water.position.y = 0.17;
+    const railL = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.65, 10), chromeMat);
+    railL.position.set(-spec.w / 2 + 0.45, 0.45, spec.d / 2 - 0.3);
+    const railR = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.65, 10), chromeMat);
+    railR.position.set(-spec.w / 2 + 0.8, 0.45, spec.d / 2 - 0.3);
+    const lounger = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.22, 1.55), woodMat);
+    lounger.position.set(spec.w / 2 + 0.65, 0.14, 0);
+    g.add(coping, water, railL, railR, lounger);
+  } else if (t === 'spa_bed') {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(spec.w, 0.42, spec.d), woodMat);
+    base.position.y = 0.21;
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(spec.w - 0.14, 0.16, spec.d - 0.14), brightMat);
+    pad.position.y = 0.5;
+    const bolster = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.w * 0.6, 0.12, 0.38),
+      new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.7 })
+    );
+    bolster.position.set(0, 0.62, -spec.d / 2 + 0.34);
+    const candle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.06, 0.18, 10),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.9 })
+    );
+    candle.position.set(spec.w / 2 - 0.25, 0.66, spec.d / 2 - 0.25);
+    g.add(base, pad, bolster, candle);
+  } else if (t === 'elevator_door') {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(spec.w, 2.55, 0.32), goldMat);
+    frame.position.y = 1.275;
+    const doorL = new THREE.Mesh(new THREE.BoxGeometry(spec.w * 0.43, 2.28, 0.36), chromeMat);
+    doorL.position.set(-spec.w * 0.225, 1.15, 0);
+    const doorR = new THREE.Mesh(new THREE.BoxGeometry(spec.w * 0.43, 2.28, 0.36), chromeMat);
+    doorR.position.set(spec.w * 0.225, 1.15, 0);
+    const indicator = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.14, 0.08),
+      new THREE.MeshStandardMaterial({ color: accentHex, emissive: accentHex, emissiveIntensity: 0.85 })
+    );
+    indicator.position.set(0, 2.4, 0.18);
+    g.add(frame, doorL, doorR, indicator);
+  } else if (t === 'npc_attendant') {
+    // Ground stand disk; actual rigged 3D NPC employee avatar is spawned in scene setup
+    const matDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.45, 0.04, 18), baseMat);
+    matDisk.position.y = 0.02;
+    g.add(matDisk);
   }
 
   return finalize();
@@ -685,14 +741,14 @@ export const Interior3DCanvas: React.FC<Interior3DCanvasProps> = ({
   const onSelectCustomRef = useRef(onSelectCustomProp);
   onSelectCustomRef.current = onSelectCustomProp;
 
-  const bpKey = `${blueprint.title}_${blueprint.category}_${blueprint.wallColorHex}_${blueprint.floorColorHex}_${blueprint.props.length}_${selectedCustomId || ''}`;
+  const bpKey = `${blueprint.title}_${blueprint.category}_${blueprint.zoneTag || ''}_${blueprint.wallColorHex}_${blueprint.floorColorHex}_${blueprint.props.length}_${selectedCustomId || ''}`;
   const avatarKey = JSON.stringify(avatar || {});
 
   useEffect(() => {
-    // Only reset player position if entering a completely different building
+    // Reset player spawn when entering a different building or switching hotel wings/zones
     playerPosRef.current = { x: blueprint.spawnX, z: blueprint.spawnZ, rotY: Math.PI };
     walkTargetRef.current.active = false;
-  }, [blueprint.title, blueprint.category]);
+  }, [blueprint.title, blueprint.category, blueprint.zoneTag]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -818,14 +874,40 @@ export const Interior3DCanvas: React.FC<Interior3DCanvasProps> = ({
       buildWallBox(pw.w, pw.h || 3.0, pw.d, pw.x, pw.z, pw.color);
     }
 
-    // Build Interactive 3D Props & Selection Ring
+    // Build Interactive 3D Props, NPC Staff & Selection Ring
     const propHitMeshes: THREE.Object3D[] = [];
-    for (const prop of bp.props) {
+    const npcAvatars: Array<ReturnType<typeof createRiggedAvatar3D>> = [];
+    const skinTones = ['#8d5524', '#6f4222', '#c68642', '#e0ac69', '#523018'];
+    for (let idx = 0; idx < bp.props.length; idx++) {
+      const prop = bp.props[idx];
       const propGroup = createPropMesh(prop, prop.accentHex || 0x10b981);
       propGroup.position.set(prop.x, 0, prop.z);
       if (prop.rotationY) propGroup.rotation.y = prop.rotationY;
       propGroup.userData = { prop };
       scene.add(propGroup);
+
+      if (prop.propMeshType === 'npc_attendant') {
+        const isFemale = prop.id.includes('receptionist') || prop.id.includes('spa');
+        const npcAvatar = createRiggedAvatar3D({
+          gender: isFemale ? 'female' : 'male',
+          skinTone: skinTones[idx % skinTones.length],
+          bodyBuild: 'average',
+          faceShape: 'oval',
+          eyeStyle: 'classic',
+          eyebrowStyle: 'natural',
+          noseStyle: 'balanced',
+          mouthStyle: 'smile',
+          hairstyle: isFemale ? 'ponytail' : 'fade',
+          hairColor: '#18181b',
+          outfit: isFemale ? 'female_corporate' : 'corporate',
+          height: 'average',
+          accessory: prop.id.includes('concierge') ? 'designer_shades' : 'none',
+        });
+        npcAvatar.group.position.set(prop.x, 0.03, prop.z);
+        npcAvatar.group.rotation.y = prop.rotationY || 0;
+        scene.add(npcAvatar.group);
+        npcAvatars.push(npcAvatar);
+      }
 
       // Subtle emerald interactive floor ring around prop
       const isSelected = selectedCustomId && prop.id === `custom_${selectedCustomId}`;
@@ -992,6 +1074,9 @@ export const Interior3DCanvas: React.FC<Interior3DCanvasProps> = ({
       playerAvatar.group.position.set(playerPosRef.current.x, 0, playerPosRef.current.z);
       playerAvatar.group.rotation.y = playerPosRef.current.rotY;
       playerAvatar.updateAnimation(elapsed, dt, isMoving ? 'walk' : 'idle');
+      for (const npc of npcAvatars) {
+        npc.updateAnimation(elapsed, dt, 'idle');
+      }
 
       // Smooth angled third-person follow camera inside room
       const goalCamX = playerPosRef.current.x * 0.72;
@@ -1027,6 +1112,9 @@ export const Interior3DCanvas: React.FC<Interior3DCanvasProps> = ({
       resizeObs.disconnect();
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       playerAvatar.dispose();
+      for (const npc of npcAvatars) {
+        npc.dispose();
+      }
       floorGeo.dispose();
       floorMat.dispose();
       wallMat.dispose();

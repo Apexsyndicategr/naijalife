@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   LogOut,
@@ -31,10 +31,14 @@ import {
   Building2,
   ShoppingBag,
   ArrowRightLeft,
+  Key,
+  Calendar,
+  Star,
 } from 'lucide-react';
 import {
   BankReceipt,
   CharacterAvatar,
+  HotelBooking,
   HouseLayoutData,
   PlacedFurnitureItem,
   PropertyAsset,
@@ -43,6 +47,7 @@ import {
 import { Interior3DCanvas } from './interior3d/Interior3DCanvas';
 import {
   buildInteriorBlueprint,
+  HotelInteriorZone,
   InteractivePropSpec,
   mapPoiTypeToInteriorCategory,
 } from './interior3d/interiorLayouts';
@@ -50,6 +55,22 @@ import { CharacterCustomizer } from './CharacterCustomizer';
 import { BUY_MODE_FURNITURE_CATALOG } from '../data/assetsData';
 import { LAPTOP_CATALOG } from '../data/laptopCatalog';
 import { EXPANDED_CHOWDECK } from '../data/expandedLifeData';
+import {
+  findHotelListing,
+  HOTEL_FACILITY_LABELS,
+  ROOM_TYPE_META,
+} from '../data/hotelsCatalog';
+import {
+  checkInHotelBooking,
+  checkOutHotelBooking,
+  fetchGuestHotelBookings,
+} from '../services/hotelService';
+import {
+  describeCancellationPolicy,
+  formatReadableHotelDate,
+  getGameTodayIsoDate,
+} from '../utils/hotelDates';
+import { applyWalletMutationToProfile } from '../utils/staticApiFallback';
 import {
   CLOTHING_SHOP_CATALOG,
   ECONOMY_CONFIG,
@@ -61,7 +82,7 @@ import {
   executeServerPurchase,
   executeServerTransfer,
 } from '../services/economyService';
-import { formatNaira } from '../utils/formatNaira';
+import { formatCAD, formatNaira } from '../utils/formatNaira';
 import { parseMinorString, minorToMajorNumber, subtractMinorUnits, majorToMinor } from '../utils/bigMoney';
 
 export interface InteriorViewProps {
@@ -74,6 +95,7 @@ export interface InteriorViewProps {
   };
   userProfile: UserProfile;
   activeHome: PropertyAsset | null;
+  currentStateId?: string;
   onExit: () => void;
   onUpdateStats: (effects: {
     energy?: number;
@@ -84,7 +106,9 @@ export interface InteriorViewProps {
   }) => void;
   onUpdateMoney?: (deltaNGN: number, deltaUSD?: number) => void;
   onUpdateUserProfile?: (updatedProfile: UserProfile) => void;
-  onOpenPhoneApp?: (app: 'bank' | 'jobs' | 'properties' | 'immigration' | 'my_school' | 'my_dealership') => void;
+  onOpenPhoneApp?: (
+    app: 'bank' | 'jobs' | 'properties' | 'immigration' | 'my_school' | 'my_dealership' | 'hotels'
+  ) => void;
   onOpenLaptopOS?: () => void;
   onShowToast: (message: string) => void;
   triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
@@ -98,7 +122,8 @@ type ActiveModalType =
   | 'food_menu'
   | 'boutique'
   | 'salon'
-  | 'bank';
+  | 'bank'
+  | 'hotel_reception';
 
 const DEFAULT_AVATAR: CharacterAvatar = {
   gender: 'male',
@@ -156,6 +181,7 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
   location,
   userProfile,
   activeHome,
+  currentStateId,
   onExit,
   onUpdateStats,
   onUpdateMoney,
@@ -170,6 +196,13 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
     [location.type, location.name]
   );
   const isHome = category === 'house';
+  const isHotel = category === 'hotel';
+  const hotelListing = useMemo(
+    () => (isHotel ? findHotelListing(location.id, location.name) : null),
+    [isHotel, location.id, location.name]
+  );
+  const isCanadaContext = hotelListing?.country === 'canada' || currentStateId === 'canada';
+
   const propertyKey = useMemo(() => {
     if (isHome) return activeHome?.id || location.id || 'player_home';
     return location.id;
@@ -193,6 +226,47 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
+  // Hotel Interior State
+  const [hotelZone, setHotelZone] = useState<HotelInteriorZone>('lobby');
+  const [hotelBookings, setHotelBookings] = useState<HotelBooking[]>([]);
+  const [isHotelLoading, setIsHotelLoading] = useState(false);
+  const [isHotelBusy, setIsHotelBusy] = useState(false);
+
+  const refreshHotelBookings = async () => {
+    if (!isHotel) return;
+    setIsHotelLoading(true);
+    try {
+      const list = await fetchGuestHotelBookings(userProfile);
+      setHotelBookings(list);
+    } finally {
+      setIsHotelLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setHotelZone('lobby');
+    if (isHotel) {
+      refreshHotelBookings();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.id, isHotel]);
+
+  const thisHotelBookings = useMemo(() => {
+    if (!isHotel) return [];
+    const targetId = hotelListing?.id || location.id;
+    return hotelBookings.filter((b) => b.hotelId === targetId || b.hotelId === location.id);
+  }, [isHotel, hotelBookings, hotelListing?.id, location.id]);
+
+  const activeCheckedInBooking = useMemo(
+    () => thisHotelBookings.find((b) => b.status === 'CHECKED_IN') || null,
+    [thisHotelBookings]
+  );
+
+  const upcomingHotelBookings = useMemo(
+    () => thisHotelBookings.filter((b) => b.status === 'UPCOMING'),
+    [thisHotelBookings]
+  );
+
   // Bank inside-building state
   const [bankRecipient, setBankRecipient] = useState('');
   const [bankAmount, setBankAmount] = useState('10000');
@@ -208,8 +282,24 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
         name: location.name,
         type: location.type,
         houseLayout: savedLayout,
+        hotelZone: isHotel ? hotelZone : undefined,
+        bookedRoomType: activeCheckedInBooking?.roomType || null,
+        bookedRoomNumber: activeCheckedInBooking?.roomNumber || null,
+        hotelFacilities: hotelListing?.facilities,
+        hotelStars: hotelListing?.starRating,
       }),
-    [location.id, location.name, location.type, savedLayout]
+    [
+      location.id,
+      location.name,
+      location.type,
+      savedLayout,
+      isHotel,
+      hotelZone,
+      activeCheckedInBooking?.roomType,
+      activeCheckedInBooking?.roomNumber,
+      hotelListing?.facilities,
+      hotelListing?.starRating,
+    ]
   );
 
   const updateHouseLayout = (updater: (prev: HouseLayoutData) => HouseLayoutData) => {
@@ -308,6 +398,96 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
     return true;
   };
 
+  const applyRegionalServiceCharge = async (params: {
+    itemId: string;
+    title: string;
+    category: BankReceipt['category'];
+    costNGN: number;
+    costCAD?: number;
+  }): Promise<{ ok: boolean; displayCost: string }> => {
+    if (!isCanadaContext) {
+      const ok = await applyDebitWithReceipt({
+        itemId: params.itemId,
+        title: params.title,
+        category: params.category,
+        costNGN: params.costNGN,
+      });
+      return { ok, displayCost: formatNaira(params.costNGN) };
+    }
+
+    const cadAmt = params.costCAD ?? Math.max(4, Math.round(params.costNGN / 400));
+    const res = applyWalletMutationToProfile(userProfile, {
+      currency: 'CAD',
+      deltaMajor: -cadAmt,
+      title: params.title,
+      category: params.category,
+    });
+    if (!res.ok) {
+      onShowToast(res.error);
+      triggerSound?.('alert');
+      return { ok: false, displayCost: formatCAD(cadAmt) };
+    }
+    onUpdateUserProfile?.({
+      ...userProfile,
+      cadCents: res.account.cadCents,
+      bankCAD: res.account.bankCAD,
+      receipts: res.account.receipts,
+    });
+    return { ok: true, displayCost: formatCAD(cadAmt) };
+  };
+
+  const handleEnterHotelRoom = () => {
+    if (!activeCheckedInBooking) {
+      setActiveModal('hotel_reception');
+      refreshHotelBookings();
+      onShowToast('Please check in at Front Desk Reception first to unlock your suite keycard!');
+      triggerSound?.('alert');
+      return;
+    }
+    setHotelZone('room');
+    showActionBanner(
+      `🔑 Entered Suite Room ${activeCheckedInBooking.roomNumber} (${activeCheckedInBooking.roomLabel})`
+    );
+    triggerSound?.('stamp');
+  };
+
+  const handleCheckInBooking = async (booking: HotelBooking) => {
+    setIsHotelBusy(true);
+    const res = await checkInHotelBooking(userProfile, booking);
+    setIsHotelBusy(false);
+    if (!res.ok || !res.booking) {
+      onShowToast(res.error || 'Unable to check in yet.');
+      triggerSound?.('alert');
+      return;
+    }
+    setHotelBookings((prev) => prev.map((b) => (b.bookingId === res.booking!.bookingId ? res.booking! : b)));
+    setActiveModal(null);
+    setHotelZone('room');
+    showActionBanner(
+      `🛎️ Checked into Room ${res.booking.roomNumber} — Welcome to ${hotelListing?.name || location.name}!`
+    );
+    triggerSound?.('success');
+  };
+
+  const handleCheckOutBooking = async (booking: HotelBooking) => {
+    setIsHotelBusy(true);
+    const res = await checkOutHotelBooking(userProfile, booking);
+    setIsHotelBusy(false);
+    if (!res.ok || !res.booking) {
+      onShowToast(res.error || 'Could not complete check-out.');
+      triggerSound?.('alert');
+      return;
+    }
+    setHotelBookings((prev) => prev.map((b) => (b.bookingId === res.booking!.bookingId ? res.booking! : b)));
+    setHotelZone('lobby');
+    setActiveModal(null);
+    onUpdateStats({ happiness: 15, energy: 10 });
+    showActionBanner(
+      `🧳 Checked out of Room ${res.booking.roomNumber}. Safe travels from ${hotelListing?.name || location.name}!`
+    );
+    triggerSound?.('success');
+  };
+
   const handleTriggerInteraction = async (prop: InteractivePropSpec) => {
     switch (prop.actionType) {
       case 'exit_door': {
@@ -400,32 +580,100 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
         }
         return;
       }
+      case 'hotel_reception': {
+        setActiveModal('hotel_reception');
+        refreshHotelBookings();
+        triggerSound?.('stamp');
+        return;
+      }
+      case 'hotel_zone_lobby': {
+        setHotelZone('lobby');
+        showActionBanner('🏛️ Entered Hotel Grand Lobby & Reception');
+        triggerSound?.('stamp');
+        return;
+      }
+      case 'hotel_zone_room': {
+        handleEnterHotelRoom();
+        return;
+      }
+      case 'hotel_zone_facilities': {
+        setHotelZone('facilities');
+        showActionBanner('🏊 Entered Hotel Pool, Dining & Wellness Wing');
+        triggerSound?.('stamp');
+        return;
+      }
       case 'hotel_rest': {
-        const fee = ECONOMY_CONFIG.hotelNightFeeNGN;
-        const ok = await applyDebitWithReceipt({
-          itemId: `hotel_${Date.now()}`,
-          title: `${location.name} Suite Stay`,
-          category: 'lifestyle',
-          costNGN: fee,
+        if (activeCheckedInBooking) {
+          onUpdateStats({ energy: 100, health: 25, happiness: 32, thirst: 12 });
+          showActionBanner(
+            `🛏️ Slept peacefully in Room ${activeCheckedInBooking.roomNumber} (+100 Energy, +25 Health, +32 Joy)!`
+          );
+          triggerSound?.('success');
+        } else {
+          setActiveModal('hotel_reception');
+          refreshHotelBookings();
+          onShowToast('Reserve a room in the Hotels app & check in at Reception to rest!');
+        }
+        return;
+      }
+      case 'hotel_pool': {
+        if (activeCheckedInBooking) {
+          onUpdateStats({ energy: -8, health: 20, happiness: 30, thirst: -10 });
+          showActionBanner(`🏊 Complimentary guest swim at ${location.name} (+20 Health, +30 Joy)!`);
+          triggerSound?.('success');
+          return;
+        }
+        const poolCharge = await applyRegionalServiceCharge({
+          itemId: `hotel_pool_${Date.now()}`,
+          title: `${location.name} Pool Day Pass`,
+          category: 'hotel',
+          costNGN: 5000,
+          costCAD: 18,
         });
-        if (ok) {
-          onUpdateStats({ energy: 100, health: 25, happiness: 35, thirst: 15 });
-          showActionBanner(`🛎️ Checked into luxury suite (-${formatNaira(fee)}, Energy 100%, +35 Joy)!`);
+        if (poolCharge.ok) {
+          onUpdateStats({ energy: -8, health: 20, happiness: 26, thirst: -10 });
+          showActionBanner(`🏊 Resort pool day pass (-${poolCharge.displayCost}, +20 Health, +26 Joy)!`);
+          triggerSound?.('coin');
+        }
+        return;
+      }
+      case 'hotel_spa': {
+        const ngnFee = activeCheckedInBooking ? 12000 : 22000;
+        const cadFee = activeCheckedInBooking ? 28 : 48;
+        const spaCharge = await applyRegionalServiceCharge({
+          itemId: `hotel_spa_${Date.now()}`,
+          title: `${location.name} Wellness Spa Session`,
+          category: 'hotel',
+          costNGN: ngnFee,
+          costCAD: cadFee,
+        });
+        if (spaCharge.ok) {
+          onUpdateStats({ energy: 45, health: 28, happiness: 35 });
+          showActionBanner(
+            `💆 Luxury hotel spa & massage (-${spaCharge.displayCost}, +45 Energy, +28 Health, +35 Joy)!`
+          );
           triggerSound?.('success');
         }
         return;
       }
       case 'gym_workout': {
+        if (isHotel && activeCheckedInBooking) {
+          onUpdateStats({ energy: -16, thirst: -16, hunger: -8, health: 24, happiness: 24 });
+          showActionBanner('🏋️ Complimentary hotel guest workout (+24 Health, +24 Joy)!');
+          triggerSound?.('success');
+          return;
+        }
         const fee = ECONOMY_CONFIG.gymSessionFeeNGN;
-        const ok = await applyDebitWithReceipt({
+        const gymRes = await applyRegionalServiceCharge({
           itemId: `gym_${Date.now()}`,
           title: `${location.name} Fitness Session`,
-          category: 'lifestyle',
+          category: isHotel ? 'hotel' : 'lifestyle',
           costNGN: fee,
+          costCAD: 15,
         });
-        if (ok) {
+        if (gymRes.ok) {
           onUpdateStats({ energy: -18, thirst: -18, hunger: -10, health: 24, happiness: 22 });
-          showActionBanner(`🏋️ Completed high-intensity workout (-${formatNaira(fee)}, +24 Health, +22 Joy)!`);
+          showActionBanner(`🏋️ Completed high-intensity workout (-${gymRes.displayCost}, +24 Health, +22 Joy)!`);
           triggerSound?.('success');
         }
         return;
@@ -638,16 +886,71 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
             <p className="text-[10px] sm:text-[11px] text-zinc-400 truncate">
               {isHome
                 ? 'Private 3D Residence · Decorate, Store Items, Change Outfits & Rest'
-                : location.desc || 'Explorable 3D Nigerian Building Interior'}
+                : isHotel && hotelListing
+                  ? `${hotelListing.starRating}★ ${hotelListing.category.replace('_', ' ').toUpperCase()} · ${hotelListing.city}, ${hotelListing.regionName} · NPC Managed`
+                  : location.desc || 'Explorable 3D Naija Life Building Interior'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {isHotel && (
+            <div className="hidden lg:flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-xl p-1">
+              <button
+                type="button"
+                onClick={() => setHotelZone('lobby')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                  hotelZone === 'lobby'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                Lobby
+              </button>
+              <button
+                type="button"
+                onClick={handleEnterHotelRoom}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1 ${
+                  hotelZone === 'room'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                <span>
+                  {activeCheckedInBooking ? `Suite ${activeCheckedInBooking.roomNumber}` : 'Suite 🔒'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setHotelZone('facilities')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                  hotelZone === 'facilities'
+                    ? 'bg-sky-500 text-zinc-950'
+                    : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                Pool & Dining
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModal('hotel_reception');
+                  refreshHotelBookings();
+                }}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-800 hover:bg-zinc-700 text-amber-300 cursor-pointer flex items-center gap-1"
+              >
+                <Key className="w-3 h-3" />
+                <span>Front Desk</span>
+              </button>
+            </div>
+          )}
+
           <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-mono">
-            <span className="text-zinc-400">Cash/Bank:</span>
-            <span className="text-emerald-400 font-black">
-              {formatNaira((userProfile?.cashNaira || 0) + (userProfile?.bankNaira || 0))}
+            <span className="text-zinc-400">{isCanadaContext ? 'CAD Bank:' : 'Cash/Bank:'}</span>
+            <span className={`font-black ${isCanadaContext ? 'text-sky-400' : 'text-emerald-400'}`}>
+              {isCanadaContext
+                ? formatCAD(userProfile?.bankCAD || 0)
+                : formatNaira((userProfile?.cashNaira || 0) + (userProfile?.bankNaira || 0))}
             </span>
           </div>
 
@@ -697,6 +1000,49 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
           </button>
         </div>
       </header>
+
+      {/* MOBILE HOTEL ZONE BAR */}
+      {isHotel && (
+        <div className="lg:hidden flex items-center justify-between gap-1.5 px-3 py-2 bg-zinc-900/95 border-b border-zinc-800 shrink-0 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setHotelZone('lobby')}
+            className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+              hotelZone === 'lobby' ? 'bg-amber-500 text-zinc-950' : 'bg-zinc-800 text-zinc-300'
+            }`}
+          >
+            Lobby
+          </button>
+          <button
+            type="button"
+            onClick={handleEnterHotelRoom}
+            className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+              hotelZone === 'room' ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-800 text-zinc-300'
+            }`}
+          >
+            {activeCheckedInBooking ? `Suite ${activeCheckedInBooking.roomNumber}` : 'Guest Suite 🔒'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHotelZone('facilities')}
+            className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+              hotelZone === 'facilities' ? 'bg-sky-500 text-zinc-950' : 'bg-zinc-800 text-zinc-300'
+            }`}
+          >
+            Pool & Dining
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveModal('hotel_reception');
+              refreshHotelBookings();
+            }}
+            className="px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap bg-zinc-800 text-amber-300 cursor-pointer"
+          >
+            Front Desk
+          </button>
+        </div>
+      )}
 
       {/* REAL 3D EXPLORABLE INTERIOR CANVAS */}
       <div className="relative flex-1 overflow-hidden">
@@ -1062,40 +1408,46 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
               <button type="button" onClick={() => setActiveModal(null)} className="text-zinc-400 hover:text-white cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 overflow-y-auto pr-1">
-              {foodMenuItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={async () => {
-                    const ok = await applyDebitWithReceipt({
-                      itemId: item.id,
-                      title: `${location.name}: ${item.name}`,
-                      category: 'lifestyle',
-                      costNGN: item.cost,
-                    });
-                    if (ok) {
-                      onUpdateStats({
-                        hunger: item.hunger,
-                        thirst: item.thirst,
-                        happiness: item.joy,
+              {foodMenuItems.map((item) => {
+                const cadCost = Math.max(4, Math.round(item.cost / 400));
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={async () => {
+                      const res = await applyRegionalServiceCharge({
+                        itemId: item.id,
+                        title: `${location.name}: ${item.name}`,
+                        category: isHotel ? 'hotel' : 'lifestyle',
+                        costNGN: item.cost,
+                        costCAD: cadCost,
                       });
-                      showActionBanner(`${item.icon} Enjoyed ${item.name} (-${formatNaira(item.cost)}, +${item.hunger} Hunger, +${item.thirst} Thirst)!`);
-                      triggerSound?.('coin');
-                    }
-                  }}
-                  className="p-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-left flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-black text-white truncate">{item.icon} {item.name}</div>
-                    <div className="text-[10px] text-zinc-400">
-                      +{item.hunger} Hunger · +{item.thirst} Thirst · +{item.joy} Joy
+                      if (res.ok) {
+                        onUpdateStats({
+                          hunger: item.hunger,
+                          thirst: item.thirst,
+                          happiness: item.joy,
+                        });
+                        showActionBanner(
+                          `${item.icon} Enjoyed ${item.name} (-${res.displayCost}, +${item.hunger} Hunger, +${item.thirst} Thirst)!`
+                        );
+                        triggerSound?.('coin');
+                      }
+                    }}
+                    className="p-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-left flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-white truncate">{item.icon} {item.name}</div>
+                      <div className="text-[10px] text-zinc-400">
+                        +{item.hunger} Hunger · +{item.thirst} Thirst · +{item.joy} Joy
+                      </div>
                     </div>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-mono font-bold shrink-0">
-                    {formatNaira(item.cost)}
-                  </span>
-                </button>
-              ))}
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-mono font-bold shrink-0">
+                      {isCanadaContext ? formatCAD(cadCost) : formatNaira(item.cost)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1397,6 +1749,187 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
               >
                 Open Full Bank App & Ledger History
               </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 8. HOTEL FRONT DESK RECEPTION & GUEST CHECK-IN MODAL */}
+      {activeModal === 'hotel_reception' && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-zinc-950 border border-zinc-800 rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-zinc-800 pb-3 gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Key className="w-5 h-5 text-amber-400 shrink-0" />
+                  <h3 className="text-base font-black text-white">
+                    {hotelListing?.name || location.name} — Front Desk Reception
+                  </h3>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-1">
+                  Managed by <span className="text-amber-300 font-semibold">NPC Hotel Management</span> · {hotelListing?.starRating || 4}★ Hospitality · Owned & operated by Naija Life Hotels
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {hotelListing && (
+              <div className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-zinc-300 font-semibold flex items-center gap-1">
+                    <Star className="w-3.5 h-3.5 text-amber-400" />
+                    {hotelListing.address}
+                  </span>
+                  <span className="font-mono text-[11px] text-emerald-300">
+                    Check-In {hotelListing.checkInTime} · Check-Out {hotelListing.checkOutTime}
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400">{describeCancellationPolicy(hotelListing.cancellationPolicy)}</p>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {hotelListing.facilities.map((fac) => (
+                    <span
+                      key={fac}
+                      className="px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-800 text-[10px] text-zinc-300"
+                    >
+                      {HOTEL_FACILITY_LABELS[fac]?.emoji} {HOTEL_FACILITY_LABELS[fac]?.label || fac}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {isHotelLoading ? (
+              <div className="p-6 text-center text-xs text-zinc-400">Checking guest ledger at front desk...</div>
+            ) : (
+              <div className="space-y-3">
+                {/* Active Checked-In Suite */}
+                {activeCheckedInBooking && (
+                  <div className="p-4 rounded-xl bg-emerald-950/35 border border-emerald-500/45 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-mono uppercase text-emerald-300">Active Keycard</span>
+                        <h4 className="text-sm font-black text-white">
+                          Room {activeCheckedInBooking.roomNumber} · {ROOM_TYPE_META[activeCheckedInBooking.roomType]?.label || activeCheckedInBooking.roomLabel}
+                        </h4>
+                        <p className="text-[11px] text-zinc-300 mt-0.5">
+                          {formatReadableHotelDate(activeCheckedInBooking.checkInDate)} →{' '}
+                          {formatReadableHotelDate(activeCheckedInBooking.checkOutDate)} ({activeCheckedInBooking.nights} nights)
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-zinc-950 text-[10px] font-black uppercase">
+                        Checked In
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveModal(null);
+                          setHotelZone('room');
+                        }}
+                        className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black cursor-pointer"
+                      >
+                        Take Elevator to Room {activeCheckedInBooking.roomNumber}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isHotelBusy}
+                        onClick={() => handleCheckOutBooking(activeCheckedInBooking)}
+                        className="py-2 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {isHotelBusy ? 'Processing...' : 'Check Out'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Upcoming Reservations Ready for Check-In */}
+                {upcomingHotelBookings.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-black text-amber-300 uppercase tracking-wide flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>Your Reservations Here ({upcomingHotelBookings.length})</span>
+                    </div>
+                    {upcomingHotelBookings.map((bk) => {
+                      const todayIso = getGameTodayIsoDate();
+                      const canCheckInNow = todayIso >= bk.checkInDate && todayIso < bk.checkOutDate;
+                      return (
+                        <div
+                          key={bk.bookingId}
+                          className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div>
+                            <div className="text-xs font-black text-white">
+                              Room {bk.roomNumber} — {bk.roomLabel}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              Check-in {formatReadableHotelDate(bk.checkInDate)} · Check-out{' '}
+                              {formatReadableHotelDate(bk.checkOutDate)} ({bk.nights} night{bk.nights > 1 ? 's' : ''})
+                            </div>
+                            {!canCheckInNow && (
+                              <div className="text-[10px] text-amber-400 mt-0.5">
+                                {todayIso < bk.checkInDate
+                                  ? `Keycard activates on ${formatReadableHotelDate(bk.checkInDate)}`
+                                  : 'Reservation window ended'}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isHotelBusy || !canCheckInNow}
+                            onClick={() => handleCheckInBooking(bk)}
+                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-xs font-black cursor-pointer shrink-0"
+                          >
+                            {isHotelBusy ? 'Checking In...' : canCheckInNow ? 'Check In Now' : 'Scheduled'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!activeCheckedInBooking && upcomingHotelBookings.length === 0 && (
+                  <div className="p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 text-center space-y-2.5">
+                    <p className="text-xs text-zinc-300">
+                      Welcome to <span className="font-bold text-white">{hotelListing?.name || location.name}</span>. You have no active room reservation here yet.
+                    </p>
+                    <p className="text-[11px] text-zinc-400">
+                      Book a room from the <span className="text-amber-300 font-semibold">Hotels</span> app on your phone using your Bank balance, then check in here for room access!
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {onOpenPhoneApp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModal(null);
+                        onOpenPhoneApp('hotels');
+                      }}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-black cursor-pointer"
+                    >
+                      Open Hotels App (Browse & Book Rooms)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveModal(null);
+                      setHotelZone('facilities');
+                    }}
+                    className="py-2.5 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold text-zinc-200 cursor-pointer"
+                  >
+                    Visit Pool, Restaurant & Spa
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         </div>

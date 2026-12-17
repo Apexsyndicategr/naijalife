@@ -9,7 +9,23 @@
  * so components use the authoritative server response untouched.
  */
 
-import { BankReceipt, UserDocument, UserProfile, VehicleAsset } from '../types/game';
+import {
+  BankReceipt,
+  HotelBooking,
+  HotelRoomLock,
+  UserDocument,
+  UserProfile,
+  VehicleAsset,
+} from '../types/game';
+import { HOTELS_BY_ID } from '../data/hotelsCatalog';
+import {
+  calculateNights,
+  computeCancellationRefund,
+  datesOverlap,
+  getGameTodayIsoDate,
+  getRoomNightPrice,
+  isValidIsoDate,
+} from './hotelDates';
 import {
   addMinorUnits,
   computeFxCadToNgn,
@@ -2457,5 +2473,244 @@ export function staticRunUndergroundOp(
     account: debit.ok ? debit.account : undefined,
     healthDelta: -4,
     happinessDelta: -5,
+  };
+}
+
+// ============================================================================
+// 8. NPC HOTELS BOOKING & ROOM LOCKS STATIC FALLBACK
+// ============================================================================
+
+const STATIC_HOTELS_STATE_KEY = 'nl_static_v1_hotels';
+
+interface StaticHotelsStore {
+  bookings: HotelBooking[];
+  locks: HotelRoomLock[];
+}
+
+function getStaticHotelsStore(): StaticHotelsStore {
+  return lsRead<StaticHotelsStore>(STATIC_HOTELS_STATE_KEY, { bookings: [], locks: [] });
+}
+
+export function staticGetHotelsState(profile?: UserProfile | null, hotelId?: string) {
+  const store = getStaticHotelsStore();
+  const uid = profile?.uid || userKey(profile);
+  const activeLocks = store.locks.filter(
+    (l) =>
+      (l.status === 'UPCOMING' || l.status === 'CHECKED_IN') &&
+      (!hotelId || l.hotelId === hotelId)
+  );
+  const bookings = store.bookings.filter((b) => b.guestUid === uid);
+  return {
+    success: true,
+    todayDate: getGameTodayIsoDate(),
+    locks: activeLocks,
+    bookings,
+  };
+}
+
+export function staticBookHotelRoom(
+  profile: UserProfile | null | undefined,
+  params: {
+    hotelId: string;
+    roomId: string;
+    checkInDate: string;
+    checkOutDate: string;
+  }
+) {
+  const hotel = HOTELS_BY_ID[params.hotelId];
+  if (!hotel) return { success: false, error: 'Selected hotel not found.' };
+  const room = hotel.rooms.find((r) => r.roomId === params.roomId);
+  if (!room) return { success: false, error: 'Selected room does not exist.' };
+  if (!isValidIsoDate(params.checkInDate) || !isValidIsoDate(params.checkOutDate)) {
+    return { success: false, error: 'Invalid check-in or check-out dates.' };
+  }
+  const today = getGameTodayIsoDate();
+  if (params.checkInDate < today) {
+    return { success: false, error: 'Check-in date cannot be in the past.' };
+  }
+  const nights = calculateNights(params.checkInDate, params.checkOutDate);
+  if (nights < 1 || nights > 60) {
+    return { success: false, error: 'Stay duration must be between 1 and 60 nights.' };
+  }
+
+  const store = getStaticHotelsStore();
+  const conflict = store.locks.find(
+    (l) =>
+      l.hotelId === hotel.id &&
+      l.roomId === room.roomId &&
+      (l.status === 'UPCOMING' || l.status === 'CHECKED_IN') &&
+      datesOverlap(params.checkInDate, params.checkOutDate, l.checkInDate, l.checkOutDate)
+  );
+  if (conflict) {
+    return {
+      success: false,
+      error: `Room ${room.roomNumber} is already booked (${conflict.checkInDate} → ${conflict.checkOutDate}).`,
+    };
+  }
+
+  const pricePerNight = getRoomNightPrice(room, hotel.currency);
+  const totalCost = Math.round(pricePerNight * nights * 100) / 100;
+
+  const debit = applyWalletMutationToProfile(profile, {
+    currency: hotel.currency,
+    deltaMajor: -totalCost,
+    title: `Hotel Stay: ${hotel.shortName} · Rm ${room.roomNumber} (${nights}n)`,
+    category: 'hotel',
+  });
+  if (!debit.ok) return { success: false, error: debit.error };
+
+  const uid = profile?.uid || userKey(profile);
+  const nowMs = Date.now();
+  const bookingId = `htlbk_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+  const nowIso = new Date(nowMs).toISOString();
+
+  const booking: HotelBooking = {
+    bookingId,
+    guestUid: uid,
+    guestUsername: profile?.username || 'Citizen',
+    hotelId: hotel.id,
+    hotelName: hotel.name,
+    regionId: hotel.regionId,
+    city: hotel.city,
+    country: hotel.country,
+    currency: hotel.currency,
+    roomId: room.roomId,
+    roomNumber: room.roomNumber,
+    roomType: room.roomType,
+    roomLabel: room.label,
+    checkInDate: params.checkInDate,
+    checkOutDate: params.checkOutDate,
+    nights,
+    pricePerNight,
+    totalCost,
+    cancellationPolicy: hotel.cancellationPolicy,
+    refundAmount: 0,
+    status: 'UPCOMING',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const lock: HotelRoomLock = {
+    lockId: bookingId,
+    bookingId,
+    guestUid: uid,
+    hotelId: hotel.id,
+    roomId: room.roomId,
+    roomType: room.roomType,
+    checkInDate: params.checkInDate,
+    checkOutDate: params.checkOutDate,
+    status: 'UPCOMING',
+    visibility: 'public',
+    updatedAt: nowIso,
+  };
+
+  store.bookings.unshift(booking);
+  store.locks.unshift(lock);
+  lsWrite(STATIC_HOTELS_STATE_KEY, store);
+
+  return {
+    success: true,
+    booking,
+    lock,
+    account: debit.account,
+    receipt: debit.receipt,
+  };
+}
+
+export function staticCheckInHotelBooking(profile: UserProfile | null | undefined, bookingId: string) {
+  const store = getStaticHotelsStore();
+  const uid = profile?.uid || userKey(profile);
+  const booking = store.bookings.find((b) => b.bookingId === bookingId && b.guestUid === uid);
+  if (!booking) return { success: false, error: 'Reservation not found.' };
+  if (booking.status === 'CHECKED_IN') {
+    return { success: true, booking, lock: store.locks.find((l) => l.bookingId === bookingId) };
+  }
+  if (booking.status !== 'UPCOMING') {
+    return { success: false, error: `Cannot check in (${booking.status}).` };
+  }
+  const today = getGameTodayIsoDate();
+  if (today < booking.checkInDate) {
+    return { success: false, error: `Early check-in unavailable. Opens ${booking.checkInDate}.` };
+  }
+  if (today >= booking.checkOutDate) {
+    return { success: false, error: 'Reservation stay window has expired.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  booking.status = 'CHECKED_IN';
+  booking.checkedInAt = nowIso;
+  booking.updatedAt = nowIso;
+  const lock = store.locks.find((l) => l.bookingId === bookingId);
+  if (lock) {
+    lock.status = 'CHECKED_IN';
+    lock.updatedAt = nowIso;
+  }
+  lsWrite(STATIC_HOTELS_STATE_KEY, store);
+  return { success: true, booking, lock };
+}
+
+export function staticCheckOutHotelBooking(profile: UserProfile | null | undefined, bookingId: string) {
+  const store = getStaticHotelsStore();
+  const uid = profile?.uid || userKey(profile);
+  const booking = store.bookings.find((b) => b.bookingId === bookingId && b.guestUid === uid);
+  if (!booking) return { success: false, error: 'Reservation not found.' };
+  if (booking.status !== 'CHECKED_IN') {
+    return { success: false, error: 'Booking is not currently checked in.' };
+  }
+  const nowIso = new Date().toISOString();
+  booking.status = 'COMPLETED';
+  booking.checkedOutAt = nowIso;
+  booking.updatedAt = nowIso;
+  const lock = store.locks.find((l) => l.bookingId === bookingId);
+  if (lock) {
+    lock.status = 'COMPLETED';
+    lock.updatedAt = nowIso;
+  }
+  lsWrite(STATIC_HOTELS_STATE_KEY, store);
+  return { success: true, booking, lock };
+}
+
+export function staticCancelHotelBooking(profile: UserProfile | null | undefined, bookingId: string) {
+  const store = getStaticHotelsStore();
+  const uid = profile?.uid || userKey(profile);
+  const booking = store.bookings.find((b) => b.bookingId === bookingId && b.guestUid === uid);
+  if (!booking) return { success: false, error: 'Reservation not found.' };
+
+  const evalRes = computeCancellationRefund(booking, getGameTodayIsoDate());
+  if (!evalRes.eligible) return { success: false, error: evalRes.reason };
+
+  let account: any = undefined;
+  let receipt: any = undefined;
+  if (evalRes.refundMajor > 0) {
+    const credit = applyWalletMutationToProfile(profile, {
+      currency: booking.currency,
+      deltaMajor: evalRes.refundMajor,
+      title: `Hotel Refund (${evalRes.refundPct}%): ${booking.hotelName}`,
+      category: 'hotel',
+    });
+    if (!credit.ok) return { success: false, error: credit.error };
+    account = credit.account;
+    receipt = credit.receipt;
+  }
+
+  const nowIso = new Date().toISOString();
+  booking.status = 'CANCELLED';
+  booking.cancelledAt = nowIso;
+  booking.updatedAt = nowIso;
+  booking.refundAmount = evalRes.refundMajor;
+  const lock = store.locks.find((l) => l.bookingId === bookingId);
+  if (lock) {
+    lock.status = 'CANCELLED';
+    lock.updatedAt = nowIso;
+  }
+  lsWrite(STATIC_HOTELS_STATE_KEY, store);
+  return {
+    success: true,
+    booking,
+    lock,
+    refundMajor: evalRes.refundMajor,
+    refundPct: evalRes.refundPct,
+    account,
+    receipt,
   };
 }

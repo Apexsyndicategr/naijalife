@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { HouseLayoutData, PlacedFurnitureItem, POIType } from '../../types/game';
+import { HotelFacilityId, HotelRoomType, HouseLayoutData, PlacedFurnitureItem, POIType } from '../../types/game';
 import { LAPTOP_CATALOG } from '../../data/laptopCatalog';
+
+export type HotelInteriorZone = 'lobby' | 'room' | 'facilities';
 
 export type InteriorCategory =
   | 'house'
@@ -61,6 +63,12 @@ export interface InteractivePropSpec {
     | 'salon_chair'
     | 'hospital_heal'
     | 'hotel_rest'
+    | 'hotel_reception'
+    | 'hotel_zone_lobby'
+    | 'hotel_zone_room'
+    | 'hotel_zone_facilities'
+    | 'hotel_pool'
+    | 'hotel_spa'
     | 'work_desk'
     | 'study_desk'
     | 'police_service'
@@ -95,7 +103,11 @@ export interface InteractivePropSpec {
     | 'treadmill'
     | 'pallet_stack'
     | 'car_plinth'
-    | 'laptop_desk';
+    | 'laptop_desk'
+    | 'npc_attendant'
+    | 'pool_deck'
+    | 'spa_bed'
+    | 'elevator_door';
   x: number;
   z: number;
   rotationY?: number;
@@ -109,6 +121,7 @@ export interface InteractivePropSpec {
 export interface InteriorSceneBlueprint {
   category: InteriorCategory;
   title: string;
+  zoneTag?: string;
   width: number;
   depth: number;
   spawnX: number;
@@ -216,6 +229,11 @@ export function buildInteriorBlueprint(params: {
   name: string;
   type: string;
   houseLayout?: HouseLayoutData | null;
+  hotelZone?: HotelInteriorZone;
+  bookedRoomType?: HotelRoomType | null;
+  bookedRoomNumber?: string | null;
+  hotelFacilities?: HotelFacilityId[];
+  hotelStars?: number;
 }): InteriorSceneBlueprint {
   const category = mapPoiTypeToInteriorCategory(params.type, params.name);
   const seed = hashSeed(`${params.id}_${params.name}`);
@@ -765,26 +783,474 @@ export function buildInteriorBlueprint(params: {
   }
 
   if (category === 'hotel') {
+    const zone: HotelInteriorZone = params.hotelZone || 'lobby';
+    const stars = params.hotelStars || 4;
+    const roomType: HotelRoomType = params.bookedRoomType || 'standard';
+    const roomNum = params.bookedRoomNumber || 'Rm';
+    const facSet = new Set<HotelFacilityId>(params.hotelFacilities || ['wifi', 'restaurant', 'pool', 'gym', 'spa']);
+
+    const goldTone = stars >= 5 ? 0xfbbf24 : stars === 4 ? 0xf59e0b : 0x0ea5e9;
+    const marbleFloor = stars >= 5 ? 0xf1f5f9 : stars === 4 ? 0xe2e8f0 : 0xcbd5e1;
+    const warmWall = stars >= 5 ? 0xfefce8 : 0xf8fafc;
+
+    if (zone === 'room') {
+      const isSuite = roomType === 'executive_suite' || roomType === 'presidential_suite';
+      const isDeluxe = roomType === 'deluxe' || isSuite;
+      const isDouble = roomType === 'double';
+      const roomW = isSuite ? 20 : 18;
+      const roomD = 14;
+      const roomProps: InteractivePropSpec[] = [
+        exitProp,
+        {
+          id: 'hotel_to_lobby_door',
+          label: 'Corridor Elevator → Grand Lobby',
+          actionType: 'hotel_zone_lobby',
+          propMeshType: 'elevator_door',
+          x: -4.8,
+          z: 6.65,
+          w: 1.8,
+          d: 0.4,
+          collides: false,
+          roomName: 'Guest Corridor',
+          accentHex: goldTone,
+        },
+        {
+          id: 'hotel_to_fac_door',
+          label: 'Guest Wing → Pool, Spa & Dining',
+          actionType: 'hotel_zone_facilities',
+          propMeshType: 'elevator_door',
+          x: 4.8,
+          z: 6.65,
+          w: 1.8,
+          d: 0.4,
+          collides: false,
+          roomName: 'Guest Corridor',
+          accentHex: 0x10b981,
+        },
+        {
+          id: 'hotel_suite_bed',
+          furnitureId: 'room_king_bed',
+          label: `Rest in ${roomType.replace('_', ' ').toUpperCase()} (${roomNum})`,
+          actionType: 'hotel_rest',
+          propMeshType: 'bed',
+          x: isDouble ? -5.8 : -4.8,
+          z: -3.6,
+          w: 2.6,
+          d: 2.2,
+          collides: true,
+          roomName: `Suite ${roomNum}`,
+          accentHex: goldTone,
+        },
+        {
+          id: 'hotel_suite_shower',
+          furnitureId: 'bath_rain_shower',
+          label: 'En-Suite Rain Shower & Freshen Up',
+          actionType: 'use_shower',
+          propMeshType: 'shower',
+          x: 6.4,
+          z: -4.4,
+          w: 1.6,
+          d: 1.6,
+          collides: true,
+          roomName: 'En-Suite Bath',
+          accentHex: 0x38bdf8,
+        },
+        {
+          id: 'hotel_suite_tv',
+          furnitureId: 'liv_oled_tv',
+          label: 'Smart 4K Hospitality TV',
+          actionType: 'watch_tv',
+          propMeshType: 'tv',
+          x: -4.2,
+          z: 0.2,
+          w: 2.2,
+          d: 0.6,
+          collides: true,
+          roomName: 'Living Area',
+          accentHex: 0x0ea5e9,
+        },
+        {
+          id: 'hotel_suite_minibar',
+          furnitureId: 'kit_fridge_double',
+          label: 'In-Room Refreshment Mini-Bar',
+          actionType: 'order_food',
+          propMeshType: 'fridge',
+          x: 2.2,
+          z: -5.4,
+          w: 1.2,
+          d: 0.9,
+          collides: true,
+          roomName: 'Refreshment Bar',
+          accentHex: 0xcbd5e1,
+        },
+        {
+          id: 'hotel_suite_service',
+          label: 'Reception Intercom & Check-Out',
+          actionType: 'hotel_reception',
+          propMeshType: 'counter_desk',
+          x: 2.4,
+          z: 1.2,
+          w: 2.2,
+          d: 1.0,
+          collides: true,
+          roomName: 'Suite Concierge',
+          accentHex: goldTone,
+        },
+      ];
+
+      if (isDouble || roomType === 'presidential_suite') {
+        roomProps.push({
+          id: 'hotel_suite_bed_2',
+          furnitureId: 'room_king_bed',
+          label: isDouble ? 'Second Queen Bed (Rest)' : 'VIP Guest Lounge Bed',
+          actionType: 'hotel_rest',
+          propMeshType: 'bed',
+          x: -2.0,
+          z: -3.6,
+          w: 2.4,
+          d: 2.1,
+          collides: true,
+          roomName: `Suite ${roomNum}`,
+          accentHex: 0x0ea5e9,
+        });
+      }
+
+      if (isDeluxe) {
+        roomProps.push({
+          id: 'hotel_suite_sofa',
+          furnitureId: 'liv_leather_sofa',
+          label: 'Executive Lounge Sofa',
+          actionType: 'sit_sofa',
+          propMeshType: 'sofa',
+          x: 0.4,
+          z: -1.8,
+          w: 2.6,
+          d: 1.2,
+          collides: true,
+          roomName: 'Parlor Lounge',
+          accentHex: 0x7c2d12,
+        });
+      }
+
+      if (isSuite) {
+        roomProps.push({
+          id: 'hotel_suite_workstation',
+          label: 'Executive Suite Desk Workstation',
+          actionType: 'open_laptop',
+          propMeshType: 'laptop_desk',
+          x: -6.8,
+          z: 1.4,
+          w: 1.8,
+          d: 1.0,
+          collides: true,
+          roomName: 'Private Study',
+          accentHex: goldTone,
+        });
+      }
+
+      return {
+        category,
+        title: params.name,
+        zoneTag: `hotel_room_${roomType}_${roomNum}`,
+        width: roomW,
+        depth: roomD,
+        spawnX: 0,
+        spawnZ: 4.9,
+        wallColorHex: warmWall,
+        floorColorHex: isSuite ? 0x78350f : 0x92400e,
+        floorTileGrid: !isSuite,
+        walls: [
+          // Hotel corridor threshold wall framing entry
+          { x: -6.0, z: 3.3, w: 6.0, d: 0.28, h: 3.0, color: 0xf5f5f4 },
+          { x: 6.0, z: 3.3, w: 6.0, d: 0.28, h: 3.0, color: 0xf5f5f4 },
+          // Bathroom privacy wall
+          { x: 4.4, z: -4.1, w: 0.28, d: 4.8, h: 3.0, color: 0xe2e8f0 },
+        ],
+        props: roomProps,
+        roomLabels: [
+          { name: `Corridor Hallway`, x: 0, z: 5.1 },
+          { name: `Room ${roomNum} (${roomType.replace('_', ' ')})`, x: -4.5, z: -5.4 },
+          { name: 'En-Suite Bath', x: 6.4, z: -5.8 },
+        ],
+      };
+    }
+
+    if (zone === 'facilities') {
+      const facProps: InteractivePropSpec[] = [
+        exitProp,
+        {
+          id: 'fac_to_lobby',
+          label: 'Return to Grand Lobby & Reception',
+          actionType: 'hotel_zone_lobby',
+          propMeshType: 'elevator_door',
+          x: -4.8,
+          z: 6.65,
+          w: 1.8,
+          d: 0.4,
+          collides: false,
+          roomName: 'Main Hallway',
+          accentHex: goldTone,
+        },
+        {
+          id: 'fac_to_room',
+          label: 'Guest Suites Elevator',
+          actionType: 'hotel_zone_room',
+          propMeshType: 'elevator_door',
+          x: 4.8,
+          z: 6.65,
+          w: 1.8,
+          d: 0.4,
+          collides: false,
+          roomName: 'Suite Lift',
+          accentHex: 0x10b981,
+        },
+        {
+          id: 'fac_bar_counter',
+          label: 'Signature Restaurant & Cocktail Bar',
+          actionType: 'order_food',
+          propMeshType: 'counter_desk',
+          x: -5.4,
+          z: -2.0,
+          w: 4.2,
+          d: 1.2,
+          collides: true,
+          roomName: 'Hotel Dining',
+          accentHex: goldTone,
+        },
+        {
+          id: 'fac_bartender_npc',
+          label: 'Order Meals & Drinks from Chef/Bartender',
+          actionType: 'order_food',
+          propMeshType: 'npc_attendant',
+          x: -5.4,
+          z: -3.2,
+          w: 1.0,
+          d: 1.0,
+          collides: true,
+          roomName: 'NPC Hospitality Chef',
+          accentHex: 0x0f172a,
+        },
+        {
+          id: 'fac_dining_tbl',
+          label: 'Hotel Fine Dining Table',
+          actionType: 'order_food',
+          propMeshType: 'dining_table',
+          x: -5.4,
+          z: 1.2,
+          w: 2.2,
+          d: 1.8,
+          collides: true,
+          roomName: 'Dining Hall',
+          accentHex: 0xb45309,
+        },
+        {
+          id: 'fac_pool_deck',
+          label: facSet.has('pool') ? 'Resort Swimming Pool & Cabana Deck' : 'Courtyard Fountain Plunge Deck',
+          actionType: 'hotel_pool',
+          propMeshType: 'pool_deck',
+          x: 0.6,
+          z: -2.6,
+          w: 4.6,
+          d: 3.4,
+          collides: true,
+          roomName: 'Pool Terrace',
+          accentHex: 0x0ea5e9,
+        },
+        {
+          id: 'fac_gym_treadmill',
+          furnitureId: 'comf_treadmill_gym',
+          label: 'Hotel Fitness Center Treadmill',
+          actionType: 'gym_workout',
+          propMeshType: 'treadmill',
+          x: 6.8,
+          z: 1.6,
+          w: 1.4,
+          d: 2.2,
+          collides: true,
+          roomName: 'Fitness Studio',
+          accentHex: 0xef4444,
+        },
+        {
+          id: 'fac_spa_bed',
+          label: facSet.has('spa') ? 'Wellness Spa Massage & Sauna' : 'Relaxation Lounge Therapy',
+          actionType: 'hotel_spa',
+          propMeshType: 'spa_bed',
+          x: 6.4,
+          z: -3.2,
+          w: 2.4,
+          d: 1.5,
+          collides: true,
+          roomName: 'Wellness Spa',
+          accentHex: 0x10b981,
+        },
+        {
+          id: 'fac_spa_npc',
+          label: 'Speak with Spa Wellness Attendant',
+          actionType: 'hotel_spa',
+          propMeshType: 'npc_attendant',
+          x: 6.4,
+          z: -4.6,
+          w: 1.0,
+          d: 1.0,
+          collides: true,
+          roomName: 'NPC Spa Therapist',
+          accentHex: 0x0f766e,
+        },
+      ];
+
+      return {
+        category,
+        title: params.name,
+        zoneTag: 'hotel_facilities',
+        width: 20,
+        depth: 14,
+        spawnX: 0,
+        spawnZ: 4.8,
+        wallColorHex: 0xf0fdf4,
+        floorColorHex: 0xd6d3d1,
+        floorTileGrid: true,
+        walls: [
+          { x: -2.5, z: -2.5, w: 0.28, d: 6.5, h: 2.8, color: 0xe7e5e4 },
+          { x: 3.8, z: -2.5, w: 0.28, d: 6.5, h: 2.8, color: 0xe7e5e4 },
+        ],
+        props: facProps,
+        roomLabels: [
+          { name: 'Restaurant & Bar', x: -5.5, z: -5.4 },
+          { name: 'Swimming Pool Deck', x: 0.6, z: -5.4 },
+          { name: 'Spa & Fitness Wing', x: 6.5, z: -5.4 },
+        ],
+      };
+    }
+
+    // Default zone: 'lobby'
     return {
       category,
       title: params.name,
-      width: 18,
+      zoneTag: 'hotel_lobby',
+      width: 20,
       depth: 14,
       spawnX: 0,
-      spawnZ: 5.1,
-      wallColorHex: 0xfef9c3,
-      floorColorHex: 0x92400e,
+      spawnZ: 5.0,
+      wallColorHex: warmWall,
+      floorColorHex: marbleFloor,
       floorTileGrid: true,
-      walls: [{ x: -1.5, z: -1.0, w: 0.3, d: 8.5, h: 3.0, color: 0xf5f5f4 }],
+      walls: [
+        { x: -6.4, z: -5.2, w: 5.2, d: 0.3, h: 3.0, color: 0xe2e8f0 },
+        { x: 6.4, z: -5.2, w: 5.2, d: 0.3, h: 3.0, color: 0xe2e8f0 },
+      ],
       props: [
         exitProp,
-        { id: 'hotel_desk', label: 'Concierge Check-In Desk', actionType: 'hotel_rest', propMeshType: 'counter_desk', x: 4.5, z: 1.4, w: 3.6, d: 1.2, collides: true, roomName: 'Lobby', accentHex: 0xfbbf24 },
-        { id: 'hotel_bed', label: 'Presidential Suite King Bed (Sleep)', actionType: 'hotel_rest', propMeshType: 'bed', x: -5.8, z: -3.8, w: 2.6, d: 2.2, collides: true, roomName: 'VIP Suite', accentHex: 0xb45309 },
-        { id: 'hotel_lounge', label: 'Lobby Velvet Lounge', actionType: 'sit_sofa', propMeshType: 'sofa', x: 4.8, z: -3.6, w: 2.8, d: 1.3, collides: true, roomName: 'Lobby Bar' },
+        {
+          id: 'hotel_reception_desk',
+          label: 'Front Desk Check-In / Check-Out',
+          actionType: 'hotel_reception',
+          propMeshType: 'counter_desk',
+          x: 0,
+          z: -2.2,
+          w: 5.2,
+          d: 1.3,
+          collides: true,
+          roomName: 'Reception',
+          accentHex: goldTone,
+        },
+        {
+          id: 'hotel_receptionist_npc',
+          label: 'Speak with Hotel Receptionist (Check-In)',
+          actionType: 'hotel_reception',
+          propMeshType: 'npc_attendant',
+          x: -0.9,
+          z: -3.5,
+          w: 1.0,
+          d: 1.0,
+          collides: true,
+          roomName: 'NPC Receptionist',
+          accentHex: 0x0f172a,
+        },
+        {
+          id: 'hotel_concierge_npc',
+          label: 'Hotel Manager & Bellhop Concierge',
+          actionType: 'hotel_reception',
+          propMeshType: 'npc_attendant',
+          x: 1.2,
+          z: -3.5,
+          w: 1.0,
+          d: 1.0,
+          collides: true,
+          roomName: 'NPC Hotel Manager',
+          accentHex: 0x78350f,
+        },
+        {
+          id: 'hotel_lounge_left',
+          furnitureId: 'liv_leather_sofa',
+          label: 'Grand Lobby Velvet Lounge',
+          actionType: 'sit_sofa',
+          propMeshType: 'sofa',
+          x: -6.2,
+          z: 1.2,
+          w: 2.8,
+          d: 1.3,
+          collides: true,
+          roomName: 'Lobby Lounge',
+          accentHex: 0x7c2d12,
+        },
+        {
+          id: 'hotel_lounge_right',
+          label: 'Lobby Coffee & Refreshment Lounge',
+          actionType: 'order_food',
+          propMeshType: 'dining_table',
+          x: 6.2,
+          z: 1.2,
+          w: 2.2,
+          d: 1.8,
+          collides: true,
+          roomName: 'Lobby Cafe',
+          accentHex: 0x059669,
+        },
+        {
+          id: 'hotel_elevator_rooms',
+          label: 'Hotel Elevators → Guest Suites',
+          actionType: 'hotel_zone_room',
+          propMeshType: 'elevator_door',
+          x: -4.8,
+          z: -6.65,
+          w: 2.0,
+          d: 0.45,
+          collides: false,
+          roomName: 'Guest Room Lifts',
+          accentHex: goldTone,
+        },
+        {
+          id: 'hotel_door_facilities',
+          label: 'Amenities Hall → Pool, Dining & Spa',
+          actionType: 'hotel_zone_facilities',
+          propMeshType: 'elevator_door',
+          x: 4.8,
+          z: -6.65,
+          w: 2.0,
+          d: 0.45,
+          collides: false,
+          roomName: 'Facilities Wing',
+          accentHex: 0x10b981,
+        },
+        {
+          id: 'hotel_chandelier_ctrl',
+          furnitureId: 'liv_chandelier',
+          label: 'Grand Lobby Chandelier Lighting',
+          actionType: 'toggle_lights',
+          propMeshType: 'lamp',
+          x: 5.8,
+          z: 4.6,
+          w: 0.9,
+          d: 0.9,
+          collides: true,
+          roomName: 'Foyer',
+          accentHex: goldTone,
+        },
       ],
       roomLabels: [
-        { name: 'VIP Suite', x: -5.5, z: -5.5 },
-        { name: 'Grand Lobby', x: 4.5, z: 2.8 },
+        { name: 'Grand Lobby & Concierge', x: 0, z: 2.5 },
+        { name: 'Front Desk Check-In', x: 0, z: -2.5 },
+        { name: 'Suite Elevators & Amenities', x: 0, z: -6.0 },
       ],
     };
   }

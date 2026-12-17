@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { LocationPOI } from '../../types/game';
+import { findHotelListing } from '../../data/hotelsCatalog';
 import { CityMaterialSet } from './cityMaterials';
 import { resolveBuildingIdentity, BuildingIdentityProfile } from './buildingIdentity';
 
@@ -30,6 +31,7 @@ export class CityBuildingBuilder {
   private mats: CityMaterialSet;
   private disposableGeometries: THREE.BufferGeometry[] = [];
   private disposableMaterials: THREE.Material[] = [];
+  private disposableTextures: THREE.Texture[] = [];
 
   private unitBox = new THREE.BoxGeometry(1, 1, 1);
   private unitCyl = new THREE.CylinderGeometry(1, 1, 1, 16);
@@ -126,6 +128,57 @@ export class CityBuildingBuilder {
     // Gate pillars
     this.addPart(parent, this.unitBox, trimMat, 0.5, 1.45, 0.5, -1.6, 0.95, 4.3, shadows, true);
     this.addPart(parent, this.unitBox, trimMat, 0.5, 1.45, 0.5, 1.6, 0.95, 4.3, shadows, true);
+  }
+
+  private addHotelSignboard(
+    parent: THREE.Object3D,
+    labelText: string,
+    stars: number,
+    primaryHex: string,
+    accentHex: string,
+    px: number,
+    py: number,
+    pz: number
+  ) {
+    if (typeof document === 'undefined') return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = primaryHex || '#0f172a';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = accentHex || '#fbbf24';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, 504, 120);
+
+    const safeTitle = labelText.trim().slice(0, 22).toUpperCase();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(safeTitle, 256, 48);
+
+    const starStr = '★'.repeat(Math.max(1, Math.min(5, stars)));
+    ctx.fillStyle = accentHex || '#fbbf24';
+    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`${starStr} HOTEL`, 256, 92);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.disposableTextures.push(tex);
+
+    const signMat = new THREE.MeshBasicMaterial({ map: tex });
+    this.disposableMaterials.push(signMat);
+    const signGeo = new THREE.PlaneGeometry(4.8, 1.2);
+    this.disposableGeometries.push(signGeo);
+
+    // Backing board
+    this.addPart(parent, this.unitBox, this.mats.slateRoof, 5.0, 1.35, 0.22, px, py, pz - 0.08, false, false);
+    const frontMesh = new THREE.Mesh(signGeo, signMat);
+    frontMesh.position.set(px, py, pz + 0.05);
+    parent.add(frontMesh);
   }
 
   public buildLandmarkPOI(
@@ -263,12 +316,131 @@ export class CityBuildingBuilder {
       beaconLightMesh = this.addPart(archGroup, this.unitSphere, accentMat, 0.36, 0.36, 0.36, 0, towerH + 8.4, 0, false, false);
       topHeight = towerH + 8.6;
     } else if (s === 'hotel') {
-      const h = 7.4 + (idProf.seed % 3) * 1.5;
-      this.addPart(archGroup, this.unitBox, trimMat, 9.6, 2.0, 7.8, 0, 1.3, 0, shadows, true);
-      this.addPart(archGroup, this.unitBox, this.mats.glassOffice, 7.4, h, 4.4, 0, h / 2 + 2.0, -1.1, shadows, true);
-      this.addPart(archGroup, this.unitBox, this.mats.waterSurface, 4.8, 0.25, 2.4, 0, 2.45, 2.4, false, true);
-      this.addPart(archGroup, this.unitBox, this.mats.goldMetal, 7.7, 0.45, 4.7, 0, h + 2.2, -1.1, shadows, true);
-      topHeight = h + 3.2;
+      const hotelInfo = findHotelListing(loc.id, loc.name);
+      const stars = hotelInfo?.starRating || (floors >= 5 ? 5 : floors >= 4 ? 4 : 3);
+      const style = hotelInfo?.architecturalStyle || (stars >= 5 ? 'palace_crown' : stars === 4 ? 'glass_tower' : 'boutique_villa');
+      const primaryNum = hotelInfo ? parseInt(hotelInfo.primaryColorHex.replace('#', ''), 16) : idProf.wallHex;
+      const accentNum = hotelInfo ? parseInt(hotelInfo.accentColorHex.replace('#', ''), 16) : 0xfbbf24;
+      const hotelBodyMat = this.getTintMat(Number.isFinite(primaryNum) ? primaryNum : idProf.wallHex, 0.58, 0.14);
+      const hotelAccentMat = this.getTintMat(Number.isFinite(accentNum) ? accentNum : 0xfbbf24, 0.35, 0.42);
+      const canopyGlassMat = this.mats.glassOffice;
+      const warmWindowMat = this.mats.amberAccent;
+
+      if (style === 'palace_crown') {
+        const h = 9.2 + (idProf.seed % 3) * 1.1;
+        // Grand marble podium & Porte-Cochère entrance canopy
+        this.addPart(archGroup, this.unitBox, trimMat, 10.2, 2.2, 8.0, 0, 1.3, 0, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelAccentMat, 5.2, 0.35, 2.6, 0, 2.55, 3.0, shadows, true);
+        for (const cx of [-2.1, -0.8, 0.8, 2.1]) {
+          this.addPart(archGroup, this.unitCyl, trimMat, 0.2, 2.2, 0.2, cx, 1.3, 4.1, shadows, true);
+        }
+        // Glass lobby doors
+        this.addPart(archGroup, this.unitBox, warmWindowMat, 2.2, 1.7, 0.2, 0, 1.2, 3.98, false, false);
+        // Main crowned stepped tower
+        this.addPart(archGroup, this.unitBox, hotelBodyMat, 8.0, h, 4.6, 0, h / 2 + 2.2, -1.2, shadows, true);
+        this.addWindowGrid(archGroup, 8.0, h, 4.6, 0, 2.2, -1.2, 5, 4, canopyGlassMat);
+        // Golden crest dome & penthouse crown
+        this.addPart(archGroup, this.unitBox, hotelAccentMat, 6.2, 1.0, 3.6, 0, h + 2.7, -1.2, shadows, true);
+        this.addPart(archGroup, this.unitSphere, this.mats.goldMetal, 1.9, 1.4, 1.9, 0, h + 3.2, -1.2, shadows, true);
+        // Illuminated resort pool terrace + loungers
+        this.addPart(archGroup, this.unitBox, this.mats.waterSurface, 4.4, 0.22, 2.2, 2.6, 2.48, 2.2, false, true);
+        this.addTreeProp(archGroup, -4.3, 2.8, 1.1, shadows);
+        this.addTreeProp(archGroup, 4.3, -3.2, 1.1, shadows);
+        this.addHotelSignboard(
+          archGroup,
+          hotelInfo?.shortName || loc.tagLabel || loc.name,
+          stars,
+          hotelInfo?.primaryColorHex || '#1e1b4b',
+          hotelInfo?.accentColorHex || '#fbbf24',
+          0,
+          3.45,
+          3.95
+        );
+        topHeight = h + 4.8;
+      } else if (style === 'coastal_resort' || style === 'alpine_lodge') {
+        const isAlpine = style === 'alpine_lodge';
+        const h = 5.4 + (idProf.seed % 2) * 0.9;
+        // Central atrium lodge + symmetric wings
+        this.addPart(archGroup, this.unitBox, trimMat, 10.2, 1.6, 7.6, 0, 1.0, 0, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelBodyMat, 4.4, h + 1.2, 4.8, 0, (h + 1.2) / 2 + 1.6, -0.8, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelBodyMat, 2.8, h * 0.85, 5.2, -3.6, (h * 0.85) / 2 + 1.6, -0.4, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelBodyMat, 2.8, h * 0.85, 5.2, 3.6, (h * 0.85) / 2 + 1.6, -0.4, shadows, true);
+        this.addWindowGrid(archGroup, 4.4, h, 4.8, 0, 1.8, -0.8, 3, 2, warmWindowMat);
+        // Pitched lodge / resort roof
+        this.addPart(
+          archGroup,
+          this.unitCone,
+          isAlpine ? this.mats.terracottaRoof : hotelAccentMat,
+          4.2,
+          2.1,
+          4.2,
+          0,
+          h + 3.6,
+          -0.8,
+          shadows,
+          true,
+          Math.PI / 4
+        );
+        // Courtyard water feature / pool or heated spa deck
+        this.addPart(archGroup, this.unitBox, this.mats.waterSurface, 4.2, 0.22, 2.2, 0, 1.9, 2.4, false, true);
+        this.addPart(archGroup, this.unitBox, warmWindowMat, 2.2, 1.5, 0.2, 0, 1.05, 3.85, false, false);
+        this.addTreeProp(archGroup, -4.3, 2.9, 1.05, shadows);
+        this.addTreeProp(archGroup, 4.3, 2.9, 1.05, shadows);
+        this.addHotelSignboard(
+          archGroup,
+          hotelInfo?.shortName || loc.tagLabel || loc.name,
+          stars,
+          hotelInfo?.primaryColorHex || '#064e3b',
+          hotelInfo?.accentColorHex || '#fbbf24',
+          0,
+          2.9,
+          3.85
+        );
+        topHeight = h + 4.6;
+      } else if (style === 'glass_tower') {
+        const h = 8.4 + (idProf.seed % 3) * 1.2;
+        this.addPart(archGroup, this.unitBox, trimMat, 9.4, 1.9, 7.6, 0, 1.25, 0, shadows, true);
+        this.addPart(archGroup, this.unitBox, canopyGlassMat, 6.4, h, 4.6, -0.7, h / 2 + 2.0, -0.9, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelBodyMat, 3.0, h * 0.72, 4.4, 2.7, (h * 0.72) / 2 + 2.0, -0.8, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelAccentMat, 6.7, 0.45, 4.9, -0.7, h + 2.2, -0.9, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelAccentMat, 4.4, 0.3, 2.2, 0, 2.4, 2.9, shadows, true);
+        this.addPart(archGroup, this.unitBox, warmWindowMat, 2.2, 1.6, 0.2, 0, 1.15, 3.85, false, false);
+        beaconLightMesh = this.addPart(archGroup, this.unitSphere, hotelAccentMat, 0.34, 0.34, 0.34, -0.7, h + 2.7, -0.9, false, false);
+        this.addHotelSignboard(
+          archGroup,
+          hotelInfo?.shortName || loc.tagLabel || loc.name,
+          stars,
+          hotelInfo?.primaryColorHex || '#0f172a',
+          hotelInfo?.accentColorHex || '#38bdf8',
+          0,
+          3.25,
+          3.85
+        );
+        topHeight = h + 3.2;
+      } else {
+        // Boutique Villa & Urban Inn (3★ / 2★ neighborhood stays)
+        const h = style === 'boutique_villa' ? 4.8 + (idProf.seed % 2) * 0.8 : 3.6 + (idProf.seed % 2) * 0.6;
+        this.addPart(archGroup, this.unitBox, trimMat, 9.2, 1.3, 7.2, 0, 0.95, 0, shadows, true);
+        this.addPart(archGroup, this.unitBox, hotelBodyMat, 7.8, h, 4.8, 0, h / 2 + 1.5, -0.7, shadows, true);
+        this.addWindowGrid(archGroup, 7.8, h, 4.8, 0, 1.5, -0.7, 4, 2, warmWindowMat);
+        this.addPart(archGroup, this.unitBox, hotelAccentMat, 8.1, 0.38, 5.1, 0, h + 1.6, -0.7, shadows, true);
+        // Entrance portico canopy & glowing doorway
+        this.addPart(archGroup, this.unitBox, hotelAccentMat, 4.2, 0.28, 2.0, 0, 2.2, 2.5, shadows, true);
+        this.addPart(archGroup, this.unitBox, warmWindowMat, 1.8, 1.4, 0.2, 0, 1.0, 3.55, false, false);
+        this.addTreeProp(archGroup, -4.0, 2.5, 0.95, shadows);
+        this.addTreeProp(archGroup, 4.0, 2.5, 0.95, shadows);
+        this.addHotelSignboard(
+          archGroup,
+          hotelInfo?.shortName || loc.tagLabel || loc.name,
+          stars,
+          hotelInfo?.primaryColorHex || '#334155',
+          hotelInfo?.accentColorHex || '#f59e0b',
+          0,
+          2.9,
+          3.65
+        );
+        topHeight = h + 2.5;
+      }
     } else if (s === 'mall' || s === 'supermarket') {
       const h = s === 'mall' ? 4.8 : 3.6;
       this.addPart(archGroup, this.unitBox, wallMat, 9.8, h, 5.6, 0, h / 2 + 0.3, -1.2, shadows, true);
@@ -491,7 +663,9 @@ export class CityBuildingBuilder {
   public dispose(): void {
     this.disposableGeometries.forEach((g) => g.dispose());
     this.disposableMaterials.forEach((m) => m.dispose());
+    this.disposableTextures.forEach((t) => t.dispose());
     this.disposableGeometries = [];
     this.disposableMaterials = [];
+    this.disposableTextures = [];
   }
 }

@@ -321,6 +321,71 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidHotelBooking(data, bookingId) {
+      return data.keys().hasAll([
+          'bookingId', 'guestUid', 'guestUsername', 'hotelId', 'hotelName',
+          'regionId', 'city', 'country', 'currency', 'roomId', 'roomNumber',
+          'roomType', 'roomLabel', 'checkInDate', 'checkOutDate', 'nights',
+          'pricePerNight', 'totalCost', 'cancellationPolicy', 'refundAmount',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bookingId', 'guestUid', 'guestUsername', 'hotelId', 'hotelName',
+          'regionId', 'city', 'country', 'currency', 'roomId', 'roomNumber',
+          'roomType', 'roomLabel', 'checkInDate', 'checkOutDate', 'nights',
+          'pricePerNight', 'totalCost', 'cancellationPolicy', 'refundAmount',
+          'status', 'checkedInAt', 'checkedOutAt', 'cancelledAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.bookingId) && data.bookingId == bookingId
+        && isValidId(data.guestUid)
+        && data.guestUsername is string && data.guestUsername.size() >= 1 && data.guestUsername.size() <= 32
+        && isValidId(data.hotelId) && data.hotelId.size() <= 64
+        && data.hotelName is string && data.hotelName.size() >= 2 && data.hotelName.size() <= 120
+        && data.regionId is string && data.regionId.size() >= 2 && data.regionId.size() <= 32
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 64
+        && (data.country == 'nigeria' || data.country == 'canada')
+        && (data.currency == 'NGN' || data.currency == 'CAD')
+        && data.roomId is string && data.roomId.size() >= 2 && data.roomId.size() <= 64
+        && data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 16
+        && data.roomType in ['standard', 'double', 'deluxe', 'executive_suite', 'presidential_suite']
+        && data.roomLabel is string && data.roomLabel.size() >= 2 && data.roomLabel.size() <= 64
+        && data.checkInDate is string && data.checkInDate.size() == 10 && data.checkInDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.checkOutDate is string && data.checkOutDate.size() == 10 && data.checkOutDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.nights is number && data.nights >= 1 && data.nights <= 60
+        && data.pricePerNight is number && data.pricePerNight >= 0
+        && data.totalCost is number && data.totalCost >= 0
+        && data.cancellationPolicy in ['FLEXIBLE_FREE', 'MODERATE_70', 'STRICT_50']
+        && data.refundAmount is number && data.refundAmount >= 0 && data.refundAmount <= data.totalCost
+        && data.status in ['UPCOMING', 'CHECKED_IN', 'COMPLETED', 'CANCELLED']
+        && (!('checkedInAt' in data) || data.checkedInAt is timestamp)
+        && (!('checkedOutAt' in data) || data.checkedOutAt is timestamp)
+        && (!('cancelledAt' in data) || data.cancelledAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHotelRoomLock(data, lockId) {
+      return data.keys().hasAll([
+          'lockId', 'bookingId', 'guestUid', 'hotelId', 'roomId', 'roomType',
+          'checkInDate', 'checkOutDate', 'status', 'visibility', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'lockId', 'bookingId', 'guestUid', 'hotelId', 'roomId', 'roomType',
+          'checkInDate', 'checkOutDate', 'status', 'visibility', 'updatedAt'
+        ])
+        && isValidId(data.lockId) && data.lockId == lockId
+        && isValidId(data.bookingId) && data.bookingId == lockId
+        && isValidId(data.guestUid)
+        && isValidId(data.hotelId) && data.hotelId.size() <= 64
+        && data.roomId is string && data.roomId.size() >= 2 && data.roomId.size() <= 64
+        && data.roomType in ['standard', 'double', 'deluxe', 'executive_suite', 'presidential_suite']
+        && data.checkInDate is string && data.checkInDate.size() == 10 && data.checkInDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.checkOutDate is string && data.checkOutDate.size() == 10 && data.checkOutDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.status in ['UPCOMING', 'CHECKED_IN', 'COMPLETED', 'CANCELLED']
+        && data.visibility == 'public'
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Connection Validation Document (Boot-time health check)
     match /test/connection {
       allow get: if true;
@@ -681,6 +746,111 @@ service cloud.firestore {
         );
 
       allow delete: if isEmailVerified() && isValidId(dealershipId) && (isOwner() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 16. /hotel_bookings/{bookingId} — Private Citizen Hotel Bookings & Lifecycle
+    match /hotel_bookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && (existing().guestUid == request.auth.uid || isOwner());
+      allow list: if isSignedIn() && (resource.data.guestUid == request.auth.uid || isOwner());
+
+      allow create: if isEmailVerified()
+        && isValidId(bookingId)
+        && isValidHotelBooking(incoming(), bookingId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().guestUid == request.auth.uid
+        && incoming().status == 'UPCOMING'
+        && incoming().refundAmount == 0
+        && !('checkedInAt' in incoming())
+        && !('checkedOutAt' in incoming())
+        && !('cancelledAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/hotel_room_locks/$(bookingId));
+
+      allow update: if isEmailVerified()
+        && isValidId(bookingId)
+        && isValidHotelBooking(incoming(), bookingId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().bookingId == existing().bookingId
+        && incoming().guestUid == existing().guestUid
+        && incoming().hotelId == existing().hotelId
+        && incoming().roomId == existing().roomId
+        && incoming().checkInDate == existing().checkInDate
+        && incoming().checkOutDate == existing().checkOutDate
+        && incoming().totalCost == existing().totalCost
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          (
+            existing().guestUid == request.auth.uid
+            && (
+              (
+                existing().status == 'UPCOMING'
+                && incoming().status == 'CHECKED_IN'
+                && incoming().checkedInAt == request.time
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkedInAt', 'updatedAt'])
+              ) ||
+              (
+                existing().status == 'UPCOMING'
+                && incoming().status == 'CANCELLED'
+                && incoming().cancelledAt == request.time
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refundAmount', 'cancelledAt', 'updatedAt'])
+              ) ||
+              (
+                existing().status == 'CHECKED_IN'
+                && incoming().status == 'COMPLETED'
+                && incoming().checkedOutAt == request.time
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkedOutAt', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isOwner() && isValidId(bookingId);
+    }
+
+    // 17. /hotel_room_locks/{lockId} — Zero-PII Global Room Availability Index
+    match /hotel_room_locks/{lockId} {
+      allow get: if isSignedIn() && isValidId(lockId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isEmailVerified()
+        && isValidId(lockId)
+        && isValidHotelRoomLock(incoming(), lockId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().guestUid == request.auth.uid
+        && incoming().status == 'UPCOMING'
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/hotel_bookings/$(incoming().bookingId));
+
+      allow update: if isEmailVerified()
+        && isValidId(lockId)
+        && isValidHotelRoomLock(incoming(), lockId)
+        && !isSuspendedUser(request.auth.uid)
+        && incoming().lockId == existing().lockId
+        && incoming().bookingId == existing().bookingId
+        && incoming().guestUid == existing().guestUid
+        && incoming().hotelId == existing().hotelId
+        && incoming().roomId == existing().roomId
+        && incoming().checkInDate == existing().checkInDate
+        && incoming().checkOutDate == existing().checkOutDate
+        && incoming().visibility == existing().visibility
+        && incoming().updatedAt == request.time
+        && (
+          isOwner() ||
+          (
+            existing().guestUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && (
+              (existing().status == 'UPCOMING' && (incoming().status == 'CHECKED_IN' || incoming().status == 'CANCELLED')) ||
+              (existing().status == 'CHECKED_IN' && incoming().status == 'COMPLETED')
+            )
+          )
+        );
+
+      allow delete: if isOwner() && isValidId(lockId);
     }
   }
 }

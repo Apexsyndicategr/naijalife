@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { LocationPOI, PropertyAsset, UserProfile } from '../../types/game';
+import { findHotelListing } from '../../data/hotelsCatalog';
 import { StateLandmarkTheme } from '../../data/multiStateLocations';
 import { LiveWeatherData } from '../../utils/realWeather';
 import { getLocationLogo } from '../LagosLifeBuilding';
@@ -835,7 +836,13 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
                         : 'bg-zinc-950/90 text-white border-zinc-700/80'
                     }`}
                   >
-                    <span>{isHovered ? mk.loc.name : mk.loc.tagLabel || mk.loc.name}</span>
+                    <span>
+                      {isHovered ? mk.loc.name : mk.loc.tagLabel || mk.loc.name}
+                      {mk.loc.type === 'hotel' && (() => {
+                        const h = findHotelListing(mk.loc.id, mk.loc.name);
+                        return h ? ` (${h.starRating}★)` : '';
+                      })()}
+                    </span>
                     {(isHovered || isHighlighted) && mk.loc.type !== 'airport' && (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-black font-black text-[9px] uppercase tracking-wider">
                         ENTER
