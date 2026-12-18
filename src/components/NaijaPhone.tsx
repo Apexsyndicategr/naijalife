@@ -85,6 +85,7 @@ import {
   Laptop,
   ExternalLink,
   Backpack,
+  Gamepad2,
 } from 'lucide-react';
 import { auth, db } from '../firebase';
 import { doc, getDoc } from 'firebase/firestore';
@@ -193,6 +194,7 @@ import { HotelsPhoneApp } from './HotelsPhoneApp';
 import { MyAirlinePhoneApp } from './MyAirlinePhoneApp';
 import { PlayerFlightBookingApp } from './PlayerFlightBookingApp';
 import { ElectricityPhoneApp } from './ElectricityPhoneApp';
+import { GamesPhoneApp } from './fm27/GamesPhoneApp';
 import { ownerToggleNepaGrid } from '../services/electricityService';
 import { WeatherLightSnapshot } from '../utils/electricitySimulation';
 import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog';
@@ -376,6 +378,7 @@ export type PhoneAppType =
   | 'family'
   | 'inventory'
   | 'electricity'
+  | 'games'
   | 'settings';
 
 export interface CommunityFeedbackTicket {
@@ -1537,6 +1540,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 ? 'HOTELS & RESORTS'
                 : currentApp === 'electricity'
                 ? 'ELECTRICITY & NEPA'
+                : currentApp === 'games'
+                ? 'GAMES'
                 : currentApp === 'family'
                 ? 'FAMILY'
                 : currentApp.toUpperCase()}
@@ -1768,6 +1773,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           </div>
                           <span className="text-[10px] font-bold text-zinc-200 group-hover:text-pink-300 transition-colors">Boutique</span>
                         </div>
+
+                        <div onClick={() => setCurrentApp('games')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-emerald-500 via-emerald-700 to-slate-950 flex items-center justify-center group-hover:scale-108 transition-transform border border-emerald-400/40`}>
+                            <Gamepad2 className="w-6 h-6 text-white drop-shadow" />
+                          </div>
+                          <span className="text-[10px] font-bold text-emerald-300 group-hover:text-emerald-200 transition-colors">Games</span>
+                        </div>
                       </div>
                     </div>
 
@@ -1969,6 +1981,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 onUpdateProfile={persistProfileUpdate}
                 onShowToast={onShowToast}
                 onLogAction={onLogAction}
+                triggerSound={triggerSound}
+              />
+            )}
+
+            {currentApp === 'games' && (
+              <GamesPhoneApp
+                userProfile={userProfile}
                 triggerSound={triggerSound}
               />
             )}
