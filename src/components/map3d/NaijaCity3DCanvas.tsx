@@ -34,6 +34,10 @@ import {
 export interface HomePOIEntry extends LocationPOI {
   isPrimaryHome?: boolean;
   propertyRef?: PropertyAsset;
+  hasSolar?: boolean;
+  hasGenerator?: boolean;
+  isGeneratorRunning?: boolean;
+  hasEffectivePower?: boolean;
 }
 
 export interface NaijaCity3DHandle {
@@ -209,6 +213,9 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
 
       for (const h of homeLocations) {
         const w = poiPercentToWorld(h.x, h.y);
+        const hType = h.propertyRef?.type;
+        const homePinHeight =
+          hType === 'flat' ? 12.2 : hType === 'villa' || hType === 'mansion' ? 11.8 : hType === 'duplex' ? 10.6 : 9.2;
         items.push({
           id: h.id,
           loc: h,
@@ -216,7 +223,7 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
           homeProp: h.propertyRef,
           worldX: w.x,
           worldZ: w.z,
-          pinHeight: 8.5,
+          pinHeight: homePinHeight,
         });
       }
 
@@ -730,6 +737,10 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
           isHome: true,
           stateId: activeStateId,
           reduceShadows,
+          hasSolar: home.hasSolar,
+          hasGenerator: home.hasGenerator,
+          isGeneratorRunning: home.isGeneratorRunning,
+          hasEffectivePower: home.hasEffectivePower,
         });
         const w = poiPercentToWorld(home.x, home.y);
         built.group.position.set(w.x, 0, w.z);
@@ -817,7 +828,7 @@ export const NaijaCity3DCanvas = React.forwardRef<NaijaCity3DHandle, NaijaCity3D
             const logo = mk.isHome ? '🏡' : getLocationLogo(mk.loc.type);
             const isHighlighted = highlightedLocationId === mk.id;
             const isHovered = hoveredId === mk.id;
-            const showFullLabel = showLocationNames || isHovered || isHighlighted;
+            const showFullLabel = mk.isHome || showLocationNames || isHovered || isHighlighted;
 
             return (
               <div

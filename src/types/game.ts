@@ -123,7 +123,34 @@ export interface UserDocument {
 export interface BankReceipt {
   id: string;
   title: string;
-  category: 'flight' | 'supermarket' | 'market' | 'property' | 'car' | 'vehicle' | 'investment' | 'job' | 'travel' | 'furniture' | 'luxury' | 'medical' | 'education' | 'general' | 'transfer' | 'immigration' | 'starter' | 'business' | 'career' | 'lifestyle' | 'street_encounter' | 'hotel' | 'airline';
+  category:
+    | 'flight'
+    | 'supermarket'
+    | 'market'
+    | 'property'
+    | 'car'
+    | 'vehicle'
+    | 'investment'
+    | 'job'
+    | 'travel'
+    | 'furniture'
+    | 'luxury'
+    | 'medical'
+    | 'education'
+    | 'general'
+    | 'transfer'
+    | 'immigration'
+    | 'starter'
+    | 'business'
+    | 'career'
+    | 'lifestyle'
+    | 'street_encounter'
+    | 'hotel'
+    | 'airline'
+    | 'electricity'
+    | 'fuel'
+    | 'power_equipment'
+    | 'power_maintenance';
   amount: number;
   date: string;
   type: 'debit' | 'credit';
@@ -220,6 +247,7 @@ export interface UserProfile {
   completedCyberMissions?: string[];
   predictionPoints?: number;
   familyId?: string;
+  electricityState?: UserElectricityState;
 }
 
 export interface BusinessVenture {
@@ -843,5 +871,261 @@ export interface FlightBooking {
   createdAt: string;
   updatedAt: string;
 }
+
+// ============================================================================
+// REALISTIC ELECTRICITY, NEPA, GENERATORS, INVERTERS, SOLAR & SUNDAY BILLING
+// ============================================================================
+
+export type PowerSupplyStatus =
+  | 'Electricity Available'
+  | 'Power Outage'
+  | 'Supply Restored'
+  | 'Unstable Supply';
+
+export type PowerSourceType = 'PUBLIC_GRID' | 'SOLAR' | 'INVERTER' | 'GENERATOR' | 'NONE';
+
+export type PropertyTariffCategory = 'residential' | 'commercial' | 'industrial';
+
+export type GeneratorTierId = 'small' | 'medium' | 'large' | 'industrial';
+export type InverterTierId = 'basic' | 'standard' | 'premium' | 'large_home' | 'commercial';
+export type SolarTierId = 'basic' | 'standard' | 'premium' | 'large_home' | 'commercial';
+export type FuelKind = 'petrol' | 'diesel';
+
+export type ApplianceKey =
+  | 'lights'
+  | 'fans'
+  | 'tv'
+  | 'fridge'
+  | 'laptop'
+  | 'gaming_pc'
+  | 'ac'
+  | 'washer'
+  | 'kitchen_stove';
+
+export interface PowerOutageLogEntry {
+  id: string;
+  zoneId: string;
+  zoneName: string;
+  stateId: string;
+  status: PowerSupplyStatus;
+  reason: string;
+  startedAtMs: number;
+  restoredAtMs?: number;
+  voltage: number;
+}
+
+export interface NeighbourhoodPowerZone {
+  zoneId: string;
+  stateId: string;
+  name: string;
+  bandLabel: string; // e.g. 'Band A (20h+ Target)' .. 'Band D' or 'Hydro-24/7'
+  status: PowerSupplyStatus;
+  lightOn: boolean;
+  voltage: number; // e.g. 220-235V steady, 165-188V unstable, 0V outage, 120V Canada
+  reliabilityPct: number; // 0-100
+  outageFrequencyLabel: 'Very Low' | 'Low' | 'Moderate' | 'High' | 'Frequent';
+  typicalRestorationPattern: string;
+  currentCondition: string;
+  estimatedRestorationAtMs?: number | null;
+  lastTransitionAtMs: number;
+  ownerOverrideLocked?: boolean;
+}
+
+export interface StatePowerCondition {
+  stateId: string;
+  stateName: string;
+  country: 'nigeria' | 'canada';
+  feederCompany: string; // e.g. 'IKEDC', 'EKEDC', 'AEDC', 'PHED', 'Hydro-Québec / Toronto Hydro'
+  status: PowerSupplyStatus;
+  lightOn: boolean; // summary of primary zone / majority of zones
+  reliabilityPct: number;
+  outageFrequencyLabel: 'Zero (24/7 Grid)' | 'Very Low' | 'Low' | 'Moderate' | 'High' | 'Frequent';
+  typicalRestorationPattern: string;
+  currentCondition: string;
+  voltage: number;
+  megawatt: number;
+  zones: NeighbourhoodPowerZone[];
+  recentHistory: PowerOutageLogEntry[];
+  updatedAtMs: number;
+}
+
+export interface GeneratorUnit {
+  id: string;
+  modelId: string;
+  name: string;
+  tier: GeneratorTierId;
+  capacityWatts: number;
+  kvaRating: number;
+  fuelType: FuelKind;
+  tankCapacityLiters: number;
+  currentFuelLiters: number;
+  consumptionLitersPerHour: number; // base rate at ~70% load
+  conditionPct: number; // 0-100 (degrades with runtime)
+  isRunning: boolean;
+  hasChangeoverSwitch: boolean;
+  hasSoundproofEnclosure: boolean;
+  runtimeHours: number;
+  installLocation: 'exterior_compound'; // Strictly outside property!
+  installedAtMs: number;
+  lastServicedAtMs?: number;
+}
+
+export interface InverterUnit {
+  id: string;
+  modelId: string;
+  name: string;
+  tier: InverterTierId;
+  capacityWatts: number;
+  batteryCapacityWh: number;
+  storedWh: number;
+  chargePct: number; // 0-100
+  batteryHealthPct: number; // 0-100 (reduces available effective capacity)
+  conditionPct: number; // 0-100
+  isEnabled: boolean;
+  isCharging: boolean;
+  cycleCount: number;
+  installedAtMs: number;
+  lastServicedAtMs?: number;
+}
+
+export interface SolarSystemUnit {
+  id: string;
+  modelId: string;
+  name: string;
+  tier: SolarTierId;
+  panelCapacityWatts: number;
+  batteryCapacityWh: number;
+  storedWh: number;
+  chargePct: number; // 0-100
+  batteryHealthPct: number; // 0-100
+  panelCleanlinessPct: number; // 0-100 (dust/dirt reduces output)
+  systemConditionPct: number; // 0-100
+  isEnabled: boolean;
+  currentGenerationWatts: number;
+  weatherEfficiencyPct: number; // 0-100
+  installedAtMs: number;
+  lastCleanedAtMs?: number;
+  lastServicedAtMs?: number;
+}
+
+export interface PowerManagementSettings {
+  preferredBackupSource: 'SOLAR_FIRST' | 'INVERTER_FIRST' | 'GENERATOR_FIRST';
+  solarPriority: boolean;
+  autoInverterSwitching: boolean;
+  generatorSwitchMode: 'AUTO' | 'MANUAL';
+  changeoverEnabled: boolean;
+  energySavingMode: boolean; // Automatically sheds AC/washer/gaming PC during backup
+}
+
+export interface ElectricityBillRecord {
+  id: string;
+  propertyId: string;
+  propertyTitle: string;
+  country: 'nigeria' | 'canada';
+  currency: 'NGN' | 'CAD';
+  tariffCategory: PropertyTariffCategory;
+  weekKey: string; // Sunday YYYY-MM-DD (Africa/Lagos WAT)
+  periodLabel: string; // e.g. 'Weekly Cycle ending Sun 2026-12-20'
+  kwhConsumed: number;
+  tariffPerKwhMajor: number;
+  standingChargeMajor: number;
+  latePenaltyMajor: number;
+  amountMajor: number;
+  status: 'PAID' | 'UNPAID' | 'OVERDUE_DISCONNECTED';
+  paidAtMs?: number;
+  receiptRef?: string;
+  failureReason?: string;
+  createdAtMs: number;
+}
+
+export interface FuelPurchaseRecord {
+  id: string;
+  propertyId: string;
+  fuelType: FuelKind;
+  liters: number;
+  unitPriceMajor: number;
+  totalCostMajor: number;
+  currency: 'NGN' | 'CAD';
+  createdAtMs: number;
+}
+
+export interface PowerMaintenanceRecord {
+  id: string;
+  propertyId: string;
+  equipmentType: 'generator' | 'inverter' | 'solar' | 'grid_reconnect';
+  serviceId: string;
+  serviceTitle: string;
+  costMajor: number;
+  currency: 'NGN' | 'CAD';
+  conditionRestoredPct: number;
+  createdAtMs: number;
+}
+
+export interface PropertyElectricityState {
+  propertyId: string;
+  propertyTitle: string;
+  stateId: string;
+  neighborhood: string;
+  zoneId: string;
+  country: 'nigeria' | 'canada';
+  currency: 'NGN' | 'CAD';
+  tariffCategory: PropertyTariffCategory;
+  publicGridDisconnected: boolean;
+  unpaidSundaysCount: number;
+  lastBilledSundayKey: string;
+  activeSource: PowerSourceType;
+  currentLoadWatts: number;
+  availableCapacityWatts: number;
+  overloadBlockedReason?: string | null;
+  unbilledKwh: number; // Grid kWh consumed since last Sunday
+  totalLifetimeKwh: number;
+  connectedAppliances: Record<ApplianceKey, boolean>;
+  settings: PowerManagementSettings;
+  generator: GeneratorUnit | null;
+  inverter: InverterUnit | null;
+  solar: SolarSystemUnit | null;
+  pendingInstallationUntilMs?: number | null;
+  lastTickAtMs: number;
+  lastNoticeCode?: string;
+}
+
+export interface PowerTransitionAlert {
+  id: string;
+  propertyId: string;
+  propertyTitle: string;
+  zoneId: string;
+  country: 'nigeria' | 'canada';
+  kind:
+    | 'nepa_off'
+    | 'nepa_on'
+    | 'unstable'
+    | 'solar_takeover'
+    | 'inverter_takeover'
+    | 'generator_auto_start'
+    | 'battery_low'
+    | 'battery_depleted'
+    | 'battery_charging'
+    | 'fuel_empty'
+    | 'fuel_low'
+    | 'bill_paid'
+    | 'bill_unpaid'
+    | 'disconnected'
+    | 'reconnected';
+  title: string;
+  message: string;
+  hasBackup: boolean;
+  activeBackupLabel?: string;
+  createdAtMs: number;
+}
+
+export interface UserElectricityState {
+  propertiesById: Record<string, PropertyElectricityState>;
+  bills: ElectricityBillRecord[];
+  fuelHistory: FuelPurchaseRecord[];
+  maintenanceHistory: PowerMaintenanceRecord[];
+  recentAlerts: PowerTransitionAlert[];
+  updatedAtMs: number;
+}
+
 
 

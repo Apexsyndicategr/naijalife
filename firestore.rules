@@ -115,7 +115,7 @@ service cloud.firestore {
           'snapUsername', 'isSnapPlus', 'snapPlusExpiresAt',
           'naijaChatPlusAutoRenew', 'naijaChatPlusCancelled', 'naijaChatPlusNextBillingAt',
           'ownedLaptops', 'activeLaptopId', 'codingXp', 'codingLevel', 'completedCodingChallenges', 'completedCyberMissions',
-          'predictionPoints', 'familyId',
+          'predictionPoints', 'familyId', 'electricityState',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid) && data.uid == uid
@@ -165,6 +165,7 @@ service cloud.firestore {
         && (!('completedCyberMissions' in data) || (data.completedCyberMissions is list && data.completedCyberMissions.size() <= 200 && (data.completedCyberMissions.size() == 0 || data.completedCyberMissions[0] is string)))
         && (!('predictionPoints' in data) || (data.predictionPoints is number && data.predictionPoints >= 0))
         && (!('familyId' in data) || (data.familyId is string && data.familyId.size() <= 64))
+        && (!('electricityState' in data) || data.electricityState is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -650,7 +651,7 @@ service cloud.firestore {
               'snapUsername', 'isSnapPlus', 'snapPlusExpiresAt',
               'naijaChatPlusAutoRenew', 'naijaChatPlusCancelled', 'naijaChatPlusNextBillingAt',
               'ownedLaptops', 'activeLaptopId', 'codingXp', 'codingLevel', 'completedCodingChallenges', 'completedCyberMissions',
-              'predictionPoints', 'familyId', 'updatedAt'
+              'predictionPoints', 'familyId', 'electricityState', 'updatedAt'
             ])
           )
         );

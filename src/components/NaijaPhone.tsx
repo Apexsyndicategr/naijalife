@@ -118,6 +118,7 @@ import {
   InvestmentAsset,
   BusinessVenture,
   UserDocument,
+  StatePowerCondition,
 } from '../types/game';
 import { CANADA_STATE_DATA } from '../data/canadaLocations150';
 import {
@@ -165,6 +166,7 @@ import {
   computeFxCadToNgn,
 } from '../utils/bigMoney';
 import { getStoredUsers, saveSession } from './AuthPortal';
+import { getCanadaPropertyCoords, normalizeStateId, statesMatch } from '../utils/stateUtils';
 import { LUXURY_CATALOG, LuxuryVehicleItem } from '../data/luxuryCatalog';
 import { PET_CATALOG, PetItem } from '../data/petCatalog';
 import {
@@ -190,6 +192,9 @@ import { BankPhoneApp } from './BankPhoneApp';
 import { HotelsPhoneApp } from './HotelsPhoneApp';
 import { MyAirlinePhoneApp } from './MyAirlinePhoneApp';
 import { PlayerFlightBookingApp } from './PlayerFlightBookingApp';
+import { ElectricityPhoneApp } from './ElectricityPhoneApp';
+import { ownerToggleNepaGrid } from '../services/electricityService';
+import { WeatherLightSnapshot } from '../utils/electricitySimulation';
 import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog';
 import { safeFetchApiJson } from '../utils/staticApiFallback';
 import { LaptopBrandArt } from './LaptopBrandArt';
@@ -305,13 +310,15 @@ export interface NaijaPhoneProps {
   onLogAction: (category: 'finance' | 'career' | 'lifestyle' | 'social', text: string) => void;
   onShowToast: (message: string) => void;
   onLogout?: () => void;
-  triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
+  triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success' | 'generator') => void;
   currentStateId?: string;
   currentLocationLabel?: string;
   trafficLabel?: string;
   trafficMultiplier?: number;
   gameHour?: number;
   gameDay?: number;
+  detailedGrid?: Record<string, StatePowerCondition>;
+  liveWeather?: WeatherLightSnapshot;
   onInterstateTravel?: (targetState: any, fare: number) => void;
   onFlightTravel?: (targetState: any, fare: number, airlineName?: string, aircraftModel?: string) => void;
   onBusTravel?: (targetState: any, fare: number, busOperator?: string) => void;
@@ -368,6 +375,7 @@ export type PhoneAppType =
   | 'suggestions'
   | 'family'
   | 'inventory'
+  | 'electricity'
   | 'settings';
 
 export interface CommunityFeedbackTicket {
@@ -417,6 +425,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   trafficMultiplier,
   gameHour,
   gameDay,
+  detailedGrid,
+  liveWeather,
   onInterstateTravel,
   onFlightTravel,
   onBusTravel,
@@ -587,8 +597,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   const [jobStateFilter, setJobStateFilter] = useState<string>('all');
   const [currentJob, setCurrentJob] = useState<JobItem | null>(null);
 
-  // Houses state (100 per state)
-  const [houseStateFilter, setHouseStateFilter] = useState<string>('all');
+  // Houses state (All 36 states + FCT Abuja + Canada)
+  const [houseStateFilter, setHouseStateFilter] = useState<string>(() => normalizeStateId(currentStateId) || 'all');
+  useEffect(() => {
+    if (currentStateId) {
+      setHouseStateFilter(normalizeStateId(currentStateId) || 'all');
+    }
+  }, [currentStateId]);
 
   // Food state (50+ more options)
   const [foodCategoryFilter, setFoodCategoryFilter] = useState<string>('All');
@@ -1106,7 +1121,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
 
   const filteredHouses = useMemo(() => {
     if (houseStateFilter === 'all') return EXPANDED_HOUSES;
-    return EXPANDED_HOUSES.filter((h) => h.stateId === houseStateFilter || h.stateId === 'all');
+    return EXPANDED_HOUSES.filter((h) => statesMatch(h.stateId, houseStateFilter) || h.stateId === 'all');
   }, [houseStateFilter]);
 
   const filteredFoods = useMemo(() => {
@@ -1520,6 +1535,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 ? 'MY AIRLINE'
                 : currentApp === 'hotels'
                 ? 'HOTELS & RESORTS'
+                : currentApp === 'electricity'
+                ? 'ELECTRICITY & NEPA'
                 : currentApp === 'family'
                 ? 'FAMILY'
                 : currentApp.toUpperCase()}
@@ -1830,6 +1847,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                           <span className="text-[10px] font-bold text-zinc-200 group-hover:text-purple-300 transition-colors">Suggestions</span>
                         </div>
 
+                        <div onClick={() => setCurrentApp('electricity')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-amber-500 via-orange-600 to-zinc-950 flex items-center justify-center group-hover:scale-108 transition-transform border border-amber-400/50`}>
+                            <Zap className="w-6 h-6 text-amber-100 drop-shadow" />
+                          </div>
+                          <span className="text-[10px] font-bold text-amber-300 group-hover:text-amber-200 transition-colors">Electricity</span>
+                        </div>
+
                         <div onClick={() => setCurrentApp('settings')} className="flex flex-col items-center gap-1 cursor-pointer group">
                           <div className={`${appIconShape} bg-gradient-to-br from-zinc-700 via-stone-800 to-zinc-950 flex items-center justify-center group-hover:scale-108 transition-transform border border-zinc-600`}>
                             <Settings className="w-6 h-6 text-white drop-shadow" />
@@ -1930,6 +1954,21 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 onShowToast={onShowToast}
                 onLogAction={onLogAction}
                 onFlyToMapCoord={onFlyToMapCoord}
+                triggerSound={triggerSound}
+              />
+            )}
+
+            {currentApp === 'electricity' && (
+              <ElectricityPhoneApp
+                userProfile={userProfile}
+                ownedProperties={ownedProperties}
+                activeHome={activeHome}
+                currentStateId={activeStateKey}
+                detailedGrid={detailedGrid}
+                liveWeather={liveWeather}
+                onUpdateProfile={persistProfileUpdate}
+                onShowToast={onShowToast}
+                onLogAction={onLogAction}
                 triggerSound={triggerSound}
               />
             )}
@@ -2344,47 +2383,163 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
             )}
 
             {/* =============================================================
-                5. HOUSES APP (55+ HOUSES - GROUPED BY STATE)
+                5. HOUSES APP (ALL 36 STATES + FCT ABUJA + CANADA)
                 ============================================================= */}
-            {currentApp === 'houses' && (
+            {currentApp === 'houses' && (() => {
+              const activeNormState = normalizeStateId(currentStateId) || 'lagos';
+              const activeStateObj =
+                activeNormState === 'canada'
+                  ? { id: 'canada', name: '🇨🇦 Canada' }
+                  : NIGERIA_36_STATES_ALPHABETICAL.find((s) => s.id === activeNormState) || {
+                      id: activeNormState,
+                      name: activeNormState.toUpperCase(),
+                    };
+              const resolveStateLabel = (sid?: string) => {
+                const n = normalizeStateId(sid);
+                if (n === 'canada') return '🇨🇦 Canada';
+                if (n === 'fct') return 'Abuja (FCT)';
+                return NIGERIA_36_STATES_ALPHABETICAL.find((s) => s.id === n)?.name || sid || 'Nigeria';
+              };
+
+              return (
               <div className="space-y-4">
                 <div className="bg-emerald-950/80 border border-emerald-500/40 rounded-2xl p-3 flex items-center justify-between">
                   <div>
-                    <h3 className="text-xs font-black text-emerald-200">Nigeria Real Estate Portal</h3>
-                    <p className="text-[10px] text-zinc-400">{filteredHouses.length} Properties Available</p>
+                    <h3 className="text-xs font-black text-emerald-200">Real Estate & Housing Portal</h3>
+                    <p className="text-[10px] text-zinc-400">
+                      {normalizeStateId(houseStateFilter) === 'canada'
+                        ? `${CANADA_PROPERTIES.length} Properties in Canada`
+                        : `${filteredHouses.length} Properties Available`}
+                    </p>
                   </div>
                   <Home className="w-5 h-5 text-emerald-400" />
                 </div>
 
-                {/* State Filter Tabs */}
-                <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                  {[
-                    { id: 'all', label: 'All Nigeria' },
-                    { id: 'lagos', label: 'Lagos' },
-                    { id: 'abuja', label: 'Abuja' },
-                    { id: 'imo', label: 'Imo' },
-                    { id: 'rivers', label: 'Rivers' },
-                    { id: 'kano', label: 'Kano' },
-                    { id: 'canada', label: '🇨🇦 Canada' },
-                  ].map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => setHouseStateFilter(st.id)}
-                      className={`px-2.5 py-1 rounded-xl text-[10px] font-bold uppercase transition-all whitespace-nowrap cursor-pointer ${
-                        houseStateFilter === st.id
-                          ? st.id === 'canada'
-                            ? 'bg-gradient-to-r from-red-600 to-rose-600 text-white font-black shadow-md'
-                            : 'bg-emerald-500 text-black font-black shadow-md'
-                          : 'bg-zinc-900/80 text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      {st.label}
-                    </button>
-                  ))}
+                {/* Owned / Rented Residences Summary */}
+                {ownedProperties.length > 0 && (
+                  <div className="bg-zinc-950/90 border border-emerald-500/30 rounded-2xl p-2.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider">
+                        My Residences ({ownedProperties.length})
+                      </span>
+                      <span className="text-[9px] text-zinc-400">Shows on each state's 3D map</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1 scrollbar-none">
+                      {ownedProperties.map((owned) => {
+                        const isPrimary = activeHome?.id === owned.id;
+                        const inThisState = statesMatch(owned.stateId || activeNormState, activeNormState);
+                        return (
+                          <div
+                            key={`my-res-${owned.id}`}
+                            className={`p-2 rounded-xl border flex items-center justify-between gap-2 ${
+                              isPrimary
+                                ? 'bg-emerald-950/50 border-emerald-400/50'
+                                : 'bg-zinc-900/70 border-zinc-800'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-bold text-white truncate flex items-center gap-1">
+                                <span>{owned.icon || '🏡'}</span>
+                                <span className="truncate">{owned.title}</span>
+                              </div>
+                              <div className="text-[9px] text-zinc-400 flex items-center gap-1.5">
+                                <span className="text-emerald-300 font-bold">{resolveStateLabel(owned.stateId)}</span>
+                                <span>·</span>
+                                <span>{owned.isOwned ? 'Owned' : 'Rented'}</span>
+                                {isPrimary && (
+                                  <span className="px-1 py-0.2 rounded bg-emerald-500 text-black font-black text-[8px]">
+                                    PRIMARY
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {!isPrimary && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectActiveHome(owned)}
+                                  className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[9px] font-bold text-zinc-200 cursor-pointer"
+                                >
+                                  Primary
+                                </button>
+                              )}
+                              {inThisState && onFlyToMapCoord && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const coords =
+                                      normalizeStateId(owned.stateId) === 'canada'
+                                        ? getCanadaPropertyCoords(owned.id)
+                                        : { x: owned.x || 54, y: owned.y || 74 };
+                                    onFlyToMapCoord(coords.x, coords.y, owned.title);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-[9px] font-black cursor-pointer"
+                                >
+                                  Map
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* State Filter Tabs + Full 36-State & Canada Selector */}
+                <div className="space-y-2">
+                  <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                    {[
+                      ...(activeNormState !== 'all'
+                        ? [{ id: activeNormState, label: `📍 ${activeStateObj.name}` }]
+                        : []),
+                      { id: 'all', label: 'All Nigeria' },
+                      { id: 'lagos', label: 'Lagos' },
+                      { id: 'fct', label: 'Abuja' },
+                      { id: 'imo', label: 'Imo' },
+                      { id: 'rivers', label: 'Rivers' },
+                      { id: 'kano', label: 'Kano' },
+                      { id: 'canada', label: '🇨🇦 Canada' },
+                    ]
+                      .filter((item, idx, arr) => arr.findIndex((x) => statesMatch(x.id, item.id) || (x.id === 'all' && item.id === 'all')) === idx)
+                      .map((st) => {
+                        const isSelected =
+                          st.id === 'all' ? houseStateFilter === 'all' : statesMatch(houseStateFilter, st.id);
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setHouseStateFilter(st.id)}
+                            className={`px-2.5 py-1 rounded-xl text-[10px] font-bold uppercase transition-all whitespace-nowrap cursor-pointer ${
+                              isSelected
+                                ? st.id === 'canada'
+                                  ? 'bg-gradient-to-r from-red-600 to-rose-600 text-white font-black shadow-md'
+                                  : 'bg-emerald-500 text-black font-black shadow-md'
+                                : 'bg-zinc-900/80 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        );
+                      })}
+                  </div>
+
+                  <select
+                    value={houseStateFilter === 'all' ? 'all' : normalizeStateId(houseStateFilter)}
+                    onChange={(e) => setHouseStateFilter(e.target.value)}
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-[11px] font-bold text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    <option value="all">🌍 All Nigerian States (36 States + Abuja FCT)</option>
+                    <option value="canada">🇨🇦 Canada (Toronto, Vancouver, Montreal, Calgary, Ottawa, Banff)</option>
+                    {NIGERIA_36_STATES_ALPHABETICAL.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.id === 'fct' ? '🏛️ Abuja (FCT)' : `🇳🇬 ${st.name} State (${st.capital.split('/')[0].trim()})`}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
-                {houseStateFilter === 'canada' ? (
+                {normalizeStateId(houseStateFilter) === 'canada' ? (
                   /* ================= CANADIAN LUXURY PROPERTIES (IN CAD) ================= */
                   <div className="space-y-2">
                     <div className="p-2.5 rounded-xl bg-red-950/40 border border-red-500/30 flex items-center justify-between text-[10px]">
@@ -2399,6 +2554,15 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
 
                     {CANADA_PROPERTIES.map((prop) => {
                       const userCad = getEffectiveCAD();
+                      const canCoords = getCanadaPropertyCoords(prop.id);
+                      const mappedType: PropertyAsset['type'] =
+                        prop.type === 'penthouse' || prop.type === 'estate'
+                          ? 'villa'
+                          : prop.type === 'mansion'
+                          ? 'mansion'
+                          : prop.type === 'condo'
+                          ? 'flat'
+                          : 'duplex';
                       return (
                         <div key={prop.id} className="p-3.5 rounded-2xl bg-zinc-950/90 border border-red-500/30 shadow-lg space-y-2">
                           <div className="flex items-start justify-between">
@@ -2468,15 +2632,15 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                     annualRent: prop.weeklyRentCAD * 52,
                                     buyPrice: prop.buyPriceCAD,
                                     stateId: 'canada',
-                                    type: prop.type === 'penthouse' ? 'villa' : prop.type === 'condo' ? 'flat' : 'duplex',
+                                    type: mappedType,
                                     icon: prop.icon,
                                     desc: prop.desc,
                                     roomsCount: prop.bedrooms,
-                                    floorsCount: 1,
-                                    x: 50,
-                                    y: 50,
+                                    floorsCount: mappedType === 'villa' || mappedType === 'mansion' ? 3 : mappedType === 'duplex' ? 2 : 1,
+                                    x: canCoords.x,
+                                    y: canCoords.y,
                                   }, 'rent');
-                                  onShowToast(`🏠 Leased ${prop.title} (-$${prop.weeklyRentCAD.toLocaleString()} CAD/wk)! Paid from Canadian bank.`);
+                                  onShowToast(`🏠 Leased ${prop.title} (-$${prop.weeklyRentCAD.toLocaleString()} CAD/wk)! Added to your Canada map.`);
                                   triggerSound?.('coin');
                                 }}
                                 className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-[10px] cursor-pointer"
@@ -2513,15 +2677,15 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                                     annualRent: prop.weeklyRentCAD * 52,
                                     buyPrice: prop.buyPriceCAD,
                                     stateId: 'canada',
-                                    type: prop.type === 'penthouse' ? 'villa' : prop.type === 'condo' ? 'flat' : 'duplex',
+                                    type: mappedType,
                                     icon: prop.icon,
                                     desc: prop.desc,
                                     roomsCount: prop.bedrooms,
-                                    floorsCount: 1,
-                                    x: 50,
-                                    y: 50,
+                                    floorsCount: mappedType === 'villa' || mappedType === 'mansion' ? 3 : mappedType === 'duplex' ? 2 : 1,
+                                    x: canCoords.x,
+                                    y: canCoords.y,
                                   }, 'buy');
-                                  onShowToast(`🏰 Congratulations! You now own ${prop.title} in Canada (-$${prop.buyPriceCAD.toLocaleString()} CAD)!`);
+                                  onShowToast(`🏰 Congratulations! You now own ${prop.title} on the Canada map (-$${prop.buyPriceCAD.toLocaleString()} CAD)!`);
                                   triggerSound?.('success');
                                 }}
                                 className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-black text-[10px] cursor-pointer shadow-md"
@@ -2590,7 +2754,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
 
             {/* =============================================================
                 6. CHOWDECK (55+ FOOD OPTIONS)
@@ -8531,18 +8696,12 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                       return next;
                     });
                     try {
-                      const headers = await getAuthBearerHeaders();
-                      const res = await fetch('/api/nepa/toggle', {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify({ masterBlackout: true }),
-                      });
-                      const d = await res.json();
+                      const d = await ownerToggleNepaGrid({ masterBlackout: true });
                       if (d.grid) {
                         setNepaControlGrid(d.grid);
                         try {
                           const bc = new BroadcastChannel('naija_life_nepa');
-                          bc.postMessage({ grid: d.grid });
+                          bc.postMessage({ grid: d.grid, detailedGrid: d.detailedGrid });
                           bc.close();
                         } catch {}
                       }
@@ -8574,18 +8733,12 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                       return next;
                     });
                     try {
-                      const headers = await getAuthBearerHeaders();
-                      const res = await fetch('/api/nepa/toggle', {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify({ masterPowerOn: true }),
-                      });
-                      const d = await res.json();
+                      const d = await ownerToggleNepaGrid({ masterPowerOn: true });
                       if (d.grid) {
                         setNepaControlGrid(d.grid);
                         try {
                           const bc = new BroadcastChannel('naija_life_nepa');
-                          bc.postMessage({ grid: d.grid });
+                          bc.postMessage({ grid: d.grid, detailedGrid: d.detailedGrid });
                           bc.close();
                         } catch {}
                       }
@@ -8662,21 +8815,12 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                               return updated;
                             });
                             try {
-                              const headers = await getAuthBearerHeaders();
-                              const res = await fetch('/api/nepa/toggle', {
-                                method: 'POST',
-                                headers,
-                                body: JSON.stringify({
-                                  stateId: stId,
-                                  lightOn: nextStatus,
-                                }),
-                              });
-                              const d = await res.json();
+                              const d = await ownerToggleNepaGrid({ stateId: stId, lightOn: nextStatus });
                               if (d.grid) {
                                 setNepaControlGrid(d.grid);
                                 try {
                                   const bc = new BroadcastChannel('naija_life_nepa');
-                                  bc.postMessage({ grid: d.grid });
+                                  bc.postMessage({ grid: d.grid, detailedGrid: d.detailedGrid });
                                   bc.close();
                                 } catch {}
                               }

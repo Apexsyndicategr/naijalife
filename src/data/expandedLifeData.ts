@@ -4,6 +4,8 @@
  */
 
 import { PropertyAsset } from '../types/game';
+import { NIGERIA_36_STATES_ALPHABETICAL } from './stateLocationsData';
+import { normalizeStateId } from '../utils/stateUtils';
 
 export interface BusinessItem {
   typeId: string;
@@ -94,8 +96,154 @@ export const EXPANDED_JOBS: JobItem[] = EXPANDED_STATE_JOBS.map((j, idx) => {
   };
 });
 
-// 100 Houses per state (Lagos, Abuja, Imo, Rivers, Kano) = 500 houses
-export const EXPANDED_HOUSES: PropertyAsset[] = EXPANDED_STATE_HOUSES;
+const STATE_RESIDENTIAL_SLOTS: { x: number; y: number }[] = [
+  { x: 27, y: 42 },
+  { x: 71, y: 54 },
+  { x: 42, y: 74 },
+  { x: 74, y: 21 },
+  { x: 58, y: 74 },
+  { x: 28, y: 56 },
+  { x: 75, y: 44 },
+];
+
+const CURATED_OTHER_STATE_HOUSES: PropertyAsset[] = [
+  { id: 'prop_enugu_independence', title: '4-Bedroom Duplex (Independence Layout, Enugu)', type: 'duplex', stateId: 'enugu', neighborhood: 'Independence Layout, Enugu', annualRent: 2800000, buyPrice: 42000000, icon: '🏡', desc: 'Coal City scenic hill view duplex with constant cool mountain breeze.', roomsCount: 4, floorsCount: 2, x: 71, y: 54 },
+  { id: 'prop_oyo_bodija_villa', title: '5-Bedroom Historic Villa (Old Bodija, Ibadan)', type: 'villa', stateId: 'oyo', neighborhood: 'Bodija GRA, Ibadan, Oyo', annualRent: 2400000, buyPrice: 38000000, icon: '🏰', desc: 'Expansive compound with fruit trees, wide verandas, and quiet ambience.', roomsCount: 5, floorsCount: 2, x: 42, y: 74 },
+  { id: 'prop_delta_asaba_gra', title: '4-Bedroom Modern Duplex (Asaba GRA, Delta)', type: 'duplex', stateId: 'delta', neighborhood: 'Asaba GRA, Delta State', annualRent: 2600000, buyPrice: 40000000, icon: '🏡', desc: 'Overlooking the River Niger bridge corridor with modern finishes.', roomsCount: 4, floorsCount: 2, x: 58, y: 74 },
+  { id: 'prop_calabar_marina', title: 'Colonial Waterfront Bungalow (Marina Resort, Calabar)', type: 'villa', stateId: 'cross_river', neighborhood: 'Marina, Calabar, Cross River', annualRent: 3200000, buyPrice: 50000000, icon: '🏰', desc: 'Clean seaside air with manicured garden lawns and river cruise jetty.', roomsCount: 4, floorsCount: 1, x: 71, y: 54 },
+  { id: 'prop_ogun_arepo_terrace', title: '4-Bedroom Serviced Terrace (Arepo Journalists Estate)', type: 'duplex', stateId: 'ogun', neighborhood: 'Arepo, Ogun State', annualRent: 1900000, buyPrice: 30000000, icon: '🏡', desc: 'Gated community 15 minutes drive into central Ikeja Lagos.', roomsCount: 4, floorsCount: 2, x: 28, y: 56 },
+  { id: 'prop_plateau_rayfield', title: 'Mountain View Manor (Rayfield Resort, Jos)', type: 'villa', stateId: 'plateau', neighborhood: 'Rayfield, Jos, Plateau', annualRent: 3500000, buyPrice: 55000000, icon: '🏰', desc: 'Temperate mountain climate with fireplace, lake view, and golf fairway access.', roomsCount: 5, floorsCount: 2, x: 74, y: 21 },
+];
+
+const GENERATED_ALL_STATE_HOUSES: PropertyAsset[] = (() => {
+  const normalizedBase = EXPANDED_STATE_HOUSES.map((h) => ({
+    ...h,
+    stateId: normalizeStateId(h.stateId) || 'lagos',
+  }));
+  const coveredStates = new Set(normalizedBase.map((h) => h.stateId));
+  const tierTemplates: {
+    suffix: string;
+    label: (capital: string, stateName: string) => string;
+    type: PropertyAsset['type'];
+    icon: string;
+    annualRent: number;
+    buyPrice: number;
+    roomsCount: number;
+    floorsCount: number;
+    desc: (capital: string, stateName: string) => string;
+  }[] = [
+    {
+      suffix: 'studio',
+      label: (cap) => `${cap} Compact Studio Self-Contain`,
+      type: 'self_contain',
+      icon: '🏠',
+      annualRent: 320000,
+      buyPrice: 5500000,
+      roomsCount: 1,
+      floorsCount: 1,
+      desc: (cap, st) => `Neat tiled self-contain studio with ensuite bathroom and borehole water in ${cap}, ${st} State.`,
+    },
+    {
+      suffix: '2bed_flat',
+      label: (cap) => `${cap} 2-Bedroom Serviced Flat`,
+      type: 'flat',
+      icon: '🏢',
+      annualRent: 750000,
+      buyPrice: 12500000,
+      roomsCount: 2,
+      floorsCount: 1,
+      desc: (cap, st) => `Clean 2-bedroom apartment in a fenced compound with prepaid meter and night guard in ${cap}, ${st}.`,
+    },
+    {
+      suffix: '3bed_flat',
+      label: (cap) => `${cap} Central 3-Bedroom Family Apartment`,
+      type: 'flat',
+      icon: '🏬',
+      annualRent: 1450000,
+      buyPrice: 24000000,
+      roomsCount: 3,
+      floorsCount: 1,
+      desc: (cap, st) => `Spacious POP-finished 3-bedroom residence close to major markets and banks in ${cap}, ${st}.`,
+    },
+    {
+      suffix: '4bed_duplex',
+      label: (cap) => `${cap} GRA 4-Bedroom Semi-Detached Duplex`,
+      type: 'duplex',
+      icon: '🏡',
+      annualRent: 2800000,
+      buyPrice: 46000000,
+      roomsCount: 4,
+      floorsCount: 2,
+      desc: (cap, st) => `Two-story duplex inside the serene Government Reserved Area (GRA) of ${cap}, ${st}.`,
+    },
+    {
+      suffix: '5bed_smart',
+      label: (cap) => `${cap} New Layout 5-Bedroom Smart Duplex`,
+      type: 'duplex',
+      icon: '🏡',
+      annualRent: 5200000,
+      buyPrice: 88000000,
+      roomsCount: 5,
+      floorsCount: 2,
+      desc: (cap, st) => `Executive smart home with fitted kitchen, CCTV perimeter, and solar readiness in ${cap}, ${st}.`,
+    },
+    {
+      suffix: 'executive_mansion',
+      label: (cap) => `${cap} Executive 6-Bedroom Mansion`,
+      type: 'mansion',
+      icon: '🏛️',
+      annualRent: 11500000,
+      buyPrice: 185000000,
+      roomsCount: 6,
+      floorsCount: 3,
+      desc: (cap, st) => `Three-story gated luxury mansion with guest chalet and landscaped lawn in ${cap}, ${st}.`,
+    },
+    {
+      suffix: 'royal_villa',
+      label: (_cap, st) => `${st} Governor Road Presidential Villa`,
+      type: 'villa',
+      icon: '👑',
+      annualRent: 24000000,
+      buyPrice: 420000000,
+      roomsCount: 8,
+      floorsCount: 3,
+      desc: (cap, st) => `Flagship VIP estate with private swimming pool, security post, and helipad pad in ${cap}, ${st} State.`,
+    },
+  ];
+
+  const extraHouses: PropertyAsset[] = [];
+  for (const st of NIGERIA_36_STATES_ALPHABETICAL) {
+    const canonId = normalizeStateId(st.id);
+    if (coveredStates.has(canonId)) continue;
+    const priceScale = ['oyo', 'ogun', 'enugu', 'anambra', 'delta', 'kaduna', 'akwa_ibom', 'edo', 'cross_river', 'plateau', 'kwara'].includes(canonId) ? 1.18 : 1.0;
+    const shortCap = st.capital.split('/')[0].trim();
+
+    tierTemplates.forEach((tpl, idx) => {
+      const slot = STATE_RESIDENTIAL_SLOTS[idx % STATE_RESIDENTIAL_SLOTS.length];
+      extraHouses.push({
+        id: `house_${canonId}_${tpl.suffix}`,
+        title: tpl.label(shortCap, st.name),
+        type: tpl.type,
+        stateId: canonId,
+        neighborhood: idx >= 3 ? `${shortCap} GRA, ${st.name}` : `${shortCap} Central, ${st.name}`,
+        annualRent: Math.round(tpl.annualRent * priceScale),
+        buyPrice: Math.round(tpl.buyPrice * priceScale),
+        icon: tpl.icon,
+        desc: tpl.desc(shortCap, st.name),
+        roomsCount: tpl.roomsCount,
+        floorsCount: tpl.floorsCount,
+        x: slot.x,
+        y: slot.y,
+        rentalIncomeDaily: Math.round((tpl.annualRent * priceScale) / 365),
+      });
+    });
+  }
+
+  return [...normalizedBase, ...CURATED_OTHER_STATE_HOUSES, ...extraHouses];
+})();
+
+// Houses covering all 36 Nigerian states + FCT Abuja
+export const EXPANDED_HOUSES: PropertyAsset[] = GENERATED_ALL_STATE_HOUSES;
 
 const LEGACY_BUSINESSES: BusinessItem[] = [
   // Lagos businesses
@@ -249,12 +397,12 @@ const LEGACY_HOUSES: PropertyAsset[] = [
   { id: 'prop_kan_sahel_palace', title: 'Sahelian Monarch Palace (Nassarawa Hills)', type: 'villa', stateId: 'kano', neighborhood: 'Kano VIP Sector', annualRent: 32000000, buyPrice: 480000000, icon: '🏰', desc: 'Monumental northern architecture with banquet pavilion for 500 guests.', roomsCount: 9, floorsCount: 3, x: 58, y: 30 },
 
   // OTHER STATES (6 Properties)
-  { id: 'prop_enugu_independence', title: '4-Bedroom Duplex (Independence Layout, Enugu)', type: 'duplex', stateId: 'all', neighborhood: 'Independence Layout, Enugu', annualRent: 2800000, buyPrice: 42000000, icon: '🏡', desc: 'Coal City scenic hill view duplex with constant cool mountain breeze.', roomsCount: 4, floorsCount: 2, x: 52, y: 52 },
-  { id: 'prop_oyo_bodija_villa', title: '5-Bedroom Historic Villa (Old Bodija, Ibadan)', type: 'villa', stateId: 'all', neighborhood: 'Bodija GRA, Ibadan, Oyo', annualRent: 2400000, buyPrice: 38000000, icon: '🏰', desc: 'Expansive compound with fruit trees, wide verandas, and quiet ambience.', roomsCount: 5, floorsCount: 2, x: 38, y: 48 },
-  { id: 'prop_delta_asaba_gra', title: '4-Bedroom Modern Duplex (Asaba GRA, Delta)', type: 'duplex', stateId: 'all', neighborhood: 'Asaba GRA, Delta State', annualRent: 2600000, buyPrice: 40000000, icon: '🏡', desc: 'Overlooking the River Niger bridge corridor with modern finishes.', roomsCount: 4, floorsCount: 2, x: 50, y: 54 },
-  { id: 'prop_calabar_marina', title: 'Colonial Waterfront Bungalow (Marina Resort, Calabar)', type: 'villa', stateId: 'all', neighborhood: 'Marina, Calabar, Cross River', annualRent: 3200000, buyPrice: 50000000, icon: '🏰', desc: 'Clean seaside air with manicured garden lawns and river cruise jetty.', roomsCount: 4, floorsCount: 1, x: 62, y: 62 },
-  { id: 'prop_ogun_arepo_terrace', title: '4-Bedroom Serviced Terrace (Arepo Journalists Estate)', type: 'duplex', stateId: 'all', neighborhood: 'Arepo, Ogun State', annualRent: 1900000, buyPrice: 30000000, icon: '🏡', desc: 'Gated community 15 minutes drive into central Ikeja Lagos.', roomsCount: 4, floorsCount: 2, x: 34, y: 40 },
-  { id: 'prop_plateau_rayfield', title: 'Mountain View Manor (Rayfield Resort, Jos)', type: 'villa', stateId: 'all', neighborhood: 'Rayfield, Jos, Plateau', annualRent: 3500000, buyPrice: 55000000, icon: '🏰', desc: 'Temperate mountain climate with fireplace, lake view, and golf fairway access.', roomsCount: 5, floorsCount: 2, x: 54, y: 44 },
+  { id: 'prop_enugu_independence', title: '4-Bedroom Duplex (Independence Layout, Enugu)', type: 'duplex', stateId: 'enugu', neighborhood: 'Independence Layout, Enugu', annualRent: 2800000, buyPrice: 42000000, icon: '🏡', desc: 'Coal City scenic hill view duplex with constant cool mountain breeze.', roomsCount: 4, floorsCount: 2, x: 52, y: 52 },
+  { id: 'prop_oyo_bodija_villa', title: '5-Bedroom Historic Villa (Old Bodija, Ibadan)', type: 'villa', stateId: 'oyo', neighborhood: 'Bodija GRA, Ibadan, Oyo', annualRent: 2400000, buyPrice: 38000000, icon: '🏰', desc: 'Expansive compound with fruit trees, wide verandas, and quiet ambience.', roomsCount: 5, floorsCount: 2, x: 38, y: 48 },
+  { id: 'prop_delta_asaba_gra', title: '4-Bedroom Modern Duplex (Asaba GRA, Delta)', type: 'duplex', stateId: 'delta', neighborhood: 'Asaba GRA, Delta State', annualRent: 2600000, buyPrice: 40000000, icon: '🏡', desc: 'Overlooking the River Niger bridge corridor with modern finishes.', roomsCount: 4, floorsCount: 2, x: 50, y: 54 },
+  { id: 'prop_calabar_marina', title: 'Colonial Waterfront Bungalow (Marina Resort, Calabar)', type: 'villa', stateId: 'cross_river', neighborhood: 'Marina, Calabar, Cross River', annualRent: 3200000, buyPrice: 50000000, icon: '🏰', desc: 'Clean seaside air with manicured garden lawns and river cruise jetty.', roomsCount: 4, floorsCount: 1, x: 62, y: 62 },
+  { id: 'prop_ogun_arepo_terrace', title: '4-Bedroom Serviced Terrace (Arepo Journalists Estate)', type: 'duplex', stateId: 'ogun', neighborhood: 'Arepo, Ogun State', annualRent: 1900000, buyPrice: 30000000, icon: '🏡', desc: 'Gated community 15 minutes drive into central Ikeja Lagos.', roomsCount: 4, floorsCount: 2, x: 34, y: 40 },
+  { id: 'prop_plateau_rayfield', title: 'Mountain View Manor (Rayfield Resort, Jos)', type: 'villa', stateId: 'plateau', neighborhood: 'Rayfield, Jos, Plateau', annualRent: 3500000, buyPrice: 55000000, icon: '🏰', desc: 'Temperate mountain climate with fireplace, lake view, and golf fairway access.', roomsCount: 5, floorsCount: 2, x: 54, y: 44 },
 ];
 
 // ============================================================================

@@ -4,6 +4,7 @@
  */
 
 import type { GeopoliticalZone } from '../App';
+import type { PropertyAsset, VehicleAsset, InvestmentAsset } from './game';
 
 export interface MultiWallet {
   NGN: number;
@@ -85,5 +86,10 @@ export interface SavedGameState {
   travelHistory: string[];
   migratedToNigeriaOriginalStateV1?: boolean;
   streetProgression?: StreetProgressionState;
+  ownedProperties?: PropertyAsset[];
+  activeHome?: PropertyAsset | null;
+  ownedVehicles?: VehicleAsset[];
+  activeVehicle?: VehicleAsset | null;
+  investments?: InvestmentAsset[];
   terminalLogs: TerminalEvent[];
 }

@@ -38,7 +38,9 @@ import {
   ShieldCheck,
   Luggage,
   Ticket,
+  Zap,
 } from 'lucide-react';
+import { isApplianceCurrentlyPowered } from '../utils/electricitySimulation';
 import {
   BankReceipt,
   CharacterAvatar,
@@ -119,8 +121,9 @@ export interface InteriorViewProps {
   onUpdateMoney?: (deltaNGN: number, deltaUSD?: number) => void;
   onUpdateUserProfile?: (updatedProfile: UserProfile) => void;
   onOpenPhoneApp?: (
-    app: 'bank' | 'jobs' | 'properties' | 'immigration' | 'my_school' | 'my_dealership' | 'hotels' | 'flight' | 'my_airline'
+    app: 'bank' | 'jobs' | 'properties' | 'immigration' | 'my_school' | 'my_dealership' | 'hotels' | 'flight' | 'my_airline' | 'electricity'
   ) => void;
+  nepaLightOn?: boolean;
   onBoardAirlineFlight?: (params: {
     destStateId: string;
     airlineName: string;
@@ -129,7 +132,7 @@ export interface InteriorViewProps {
   }) => void;
   onOpenLaptopOS?: () => void;
   onShowToast: (message: string) => void;
-  triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
+  triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success' | 'generator') => void;
 }
 
 type ActiveModalType =
@@ -207,6 +210,7 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
   onUpdateMoney,
   onUpdateUserProfile,
   onOpenPhoneApp,
+  nepaLightOn = true,
   onBoardAirlineFlight,
   onOpenLaptopOS,
   onShowToast,
@@ -242,7 +246,20 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
     };
   }, [userProfile?.houseLayouts, propertyKey]);
 
+  const activeHomePower = useMemo(() => {
+    if (!isHome) return null;
+    const map = userProfile?.electricityState?.propertiesById || {};
+    return map[propertyKey] || map[location.id] || null;
+  }, [isHome, userProfile?.electricityState?.propertiesById, propertyKey, location.id]);
+
+  const effectiveZoneLight = isCanadaContext ? true : nepaLightOn;
+  const lightsPowerCheck = useMemo(
+    () => (isHome ? isApplianceCurrentlyPowered(activeHomePower, effectiveZoneLight, 'lights') : { powered: true }),
+    [isHome, activeHomePower, effectiveZoneLight]
+  );
+
   const [lightsOn, setLightsOn] = useState<boolean>(savedLayout.lightsOn !== false);
+  const effectiveLightsOn = lightsOn && lightsPowerCheck.powered;
   const [isDecorateMode, setIsDecorateMode] = useState<boolean>(false);
   const [selectedCustomId, setSelectedCustomId] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
@@ -596,6 +613,11 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
         return;
       }
       case 'toggle_lights': {
+        if (isHome && !lightsPowerCheck.powered) {
+          showActionBanner(`⚡ ${lightsPowerCheck.reason || 'No active electricity! Open Phone → Electricity.'}`);
+          triggerSound?.('alert');
+          return;
+        }
         const next = !lightsOn;
         setLightsOn(next);
         updateHouseLayout((prev) => ({ ...prev, lightsOn: next }));
@@ -610,6 +632,14 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
         return;
       }
       case 'watch_tv': {
+        if (isHome) {
+          const chk = isApplianceCurrentlyPowered(activeHomePower, effectiveZoneLight, 'tv');
+          if (!chk.powered) {
+            showActionBanner(`📺 TV offline: ${chk.reason || 'No electricity supply available!'}`);
+            triggerSound?.('alert');
+            return;
+          }
+        }
         onUpdateStats({ happiness: 22, energy: 8 });
         showActionBanner('📺 Watched Africa Magic & Afrobeats Live on OLED TV (+22 Joy, +8 Energy)!');
         triggerSound?.('coin');
@@ -629,6 +659,17 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
       }
       case 'use_fridge':
       case 'use_stove': {
+        if (isHome) {
+          const appKey = prop.actionType === 'use_fridge' ? 'fridge' : 'kitchen_stove';
+          const chk = isApplianceCurrentlyPowered(activeHomePower, effectiveZoneLight, appKey);
+          if (!chk.powered) {
+            showActionBanner(
+              `${prop.actionType === 'use_fridge' ? '❄️ Fridge' : '🍳 Electric Cooker'} offline: ${chk.reason || 'No active electricity!'}`
+            );
+            triggerSound?.('alert');
+            return;
+          }
+        }
         setActiveModal('kitchen');
         triggerSound?.('stamp');
         return;
@@ -857,6 +898,14 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
         return;
       }
       case 'open_laptop': {
+        if (isHome) {
+          const chk = isApplianceCurrentlyPowered(activeHomePower, effectiveZoneLight, 'laptop');
+          if (!chk.powered) {
+            showActionBanner(`💻 Workstation unpowered: ${chk.reason || 'No active electricity!'}`);
+            triggerSound?.('alert');
+            return;
+          }
+        }
         const lid = prop.furnitureId?.startsWith('laptop_') ? prop.furnitureId.replace('laptop_', '') : '';
         if (lid && userProfile && onUpdateUserProfile && userProfile.activeLaptopId !== lid) {
           onUpdateUserProfile({ ...userProfile, activeLaptopId: lid });
@@ -944,6 +993,11 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
 
   // Place furniture into the active home layout
   const handlePlaceFurniture = (catalogId: string, name: string, categoryTag: string) => {
+    if (catalogId === 'comf_generator_mikano') {
+      showActionBanner('⚡ Generators run outdoors in your property compound — start, refuel & service them in Phone → Electricity.');
+      triggerSound?.('alert');
+      return;
+    }
     const newItem: PlacedFurnitureItem = {
       instanceId: `pf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       furnitureId: catalogId,
@@ -1028,7 +1082,9 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
 
   const ownedFurnitureList = useMemo(() => {
     const ownedIds = userProfile?.furnitureBought || [];
-    return BUY_MODE_FURNITURE_CATALOG.filter((item) => ownedIds.includes(item.id));
+    return BUY_MODE_FURNITURE_CATALOG.filter(
+      (item) => ownedIds.includes(item.id) && item.id !== 'comf_generator_mikano'
+    );
   }, [userProfile?.furnitureBought]);
 
   const ownedLaptopList = useMemo(() => {
@@ -1160,22 +1216,59 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
             </span>
           </div>
 
+          {isHome && (
+            <button
+              type="button"
+              onClick={() => onOpenPhoneApp?.('electricity')}
+              className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                !lightsPowerCheck.powered
+                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                  : activeHomePower?.activeSource === 'SOLAR'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : activeHomePower?.activeSource === 'INVERTER'
+                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                      : activeHomePower?.activeSource === 'GENERATOR'
+                        ? 'bg-orange-500/15 border-orange-500/40 text-orange-300'
+                        : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              }`}
+              title="Open Power & NEPA Utility Hub"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {!lightsPowerCheck.powered
+                  ? 'No Power'
+                  : activeHomePower?.activeSource === 'SOLAR'
+                    ? 'Solar'
+                    : activeHomePower?.activeSource === 'INVERTER'
+                      ? 'Inverter'
+                      : activeHomePower?.activeSource === 'GENERATOR'
+                        ? 'Generator'
+                        : 'NEPA Grid'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
+              if (isHome && !lightsPowerCheck.powered) {
+                showActionBanner(`⚡ ${lightsPowerCheck.reason || 'No active electricity! Open Phone → Electricity.'}`);
+                triggerSound?.('alert');
+                return;
+              }
               const next = !lightsOn;
               setLightsOn(next);
               if (isHome) updateHouseLayout((prev) => ({ ...prev, lightsOn: next }));
             }}
             className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              lightsOn
+              effectiveLightsOn
                 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                 : 'bg-zinc-900 border-zinc-700 text-zinc-400'
             }`}
             title="Toggle Interior Lighting"
           >
-            {lightsOn ? <Lightbulb className="w-3.5 h-3.5" /> : <LightbulbOff className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{lightsOn ? 'Lights ON' : 'Lights OFF'}</span>
+            {effectiveLightsOn ? <Lightbulb className="w-3.5 h-3.5" /> : <LightbulbOff className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{effectiveLightsOn ? 'Lights ON' : 'Lights OFF'}</span>
           </button>
 
           {isHome && (
@@ -1255,7 +1348,7 @@ export const InteriorView: React.FC<InteriorViewProps> = ({
         <Interior3DCanvas
           blueprint={blueprint}
           avatar={avatar}
-          lightsOn={lightsOn}
+          lightsOn={effectiveLightsOn}
           isDecorateMode={isDecorateMode}
           selectedCustomId={selectedCustomId}
           onSelectCustomProp={(id) => setSelectedCustomId(id)}

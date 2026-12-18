@@ -95,3 +95,55 @@ export function getNextSunday7PmWatMs(nowMs: number = Date.now()): number {
   return Date.UTC(y, m - 1, d + daysUntilSunday, 18, 0, 0, 0);
 }
 
+/**
+ * Returns 0 (Sunday) .. 6 (Saturday) for a YYYY-MM-DD WAT date string.
+ */
+export function getWatDayOfWeek(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+/**
+ * Returns the most recent Sunday YYYY-MM-DD (including today if today is Sunday in WAT).
+ */
+export function getLatestSundayWatKey(nowMs: number = Date.now()): string {
+  const watClock = getWatClock(nowMs);
+  const dow = getWatDayOfWeek(watClock.dateStr); // 0 = Sunday
+  return dow === 0 ? watClock.dateStr : shiftWatDate(watClock.dateStr, -dow);
+}
+
+/**
+ * Returns ordered list of Sunday YYYY-MM-DD keys due for weekly electricity billing
+ * after `lastBilledSundayKey` up to the latest passed/active Sunday in WAT.
+ * Strictly prevents duplicate charges for any Sunday already present.
+ */
+export function getEligibleSundayWatKeys(params: {
+  lastBilledSundayKey?: string;
+  createdDate?: string;
+  nowMs?: number;
+  maxBackfillWeeks?: number;
+}): string[] {
+  const latestSunday = getLatestSundayWatKey(params.nowMs);
+  const baseline = params.lastBilledSundayKey
+    ? params.lastBilledSundayKey
+    : params.createdDate
+      ? getLatestSundayWatKey(Date.parse(`${params.createdDate}T12:00:00Z`) || params.nowMs || Date.now())
+      : latestSunday;
+
+  if (baseline >= latestSunday) {
+    return [];
+  }
+
+  const sundays: string[] = [];
+  const cap = params.maxBackfillWeeks ?? 8;
+  let cursor = shiftWatDate(baseline, 7);
+  let guard = 0;
+  while (cursor <= latestSunday && guard < cap) {
+    sundays.push(cursor);
+    cursor = shiftWatDate(cursor, 7);
+    guard++;
+  }
+  return sundays;
+}
+
+

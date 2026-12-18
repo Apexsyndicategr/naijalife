@@ -71,6 +71,35 @@ import {
 } from '../data/sharedEcosystemCatalogs';
 import { PET_CATALOG, PET_CARE_SHOP, PetCareActionId } from '../data/interactivePetsCatalog';
 import { buildFallbackMarketSnapshot } from '../data/simMarketCatalog';
+import {
+  FUEL_PRICE_PER_LITER,
+  GENERATOR_ACCESSORIES,
+  GENERATOR_CATALOG,
+  INVERTER_CATALOG,
+  MAINTENANCE_SERVICES,
+  normalizePowerStateId,
+  resolveNeighbourhoodZoneId,
+  SOLAR_CATALOG,
+  TARIFF_RATES,
+} from '../data/electricityCatalog';
+import {
+  advanceNationalPowerGrid,
+  applyOwnerGridOverride,
+  buildInitialNationalPowerGrid,
+  createEmptyUserElectricityState,
+  createPropertyElectricityState,
+  processWeeklySundayElectricityBilling,
+  reconcilePropertyPowerTick,
+  resolveZoneForProperty,
+  WeatherLightSnapshot,
+} from './electricitySimulation';
+import {
+  ApplianceKey,
+  PowerManagementSettings,
+  PropertyAsset,
+  StatePowerCondition,
+  UserElectricityState,
+} from '../types/game';
 
 export interface SafeApiFetchResult<T = any> {
   apiAvailable: boolean;
@@ -3605,5 +3634,552 @@ export function staticSubmitAirlineReview(profile: UserProfile | null | undefine
   airline.reputation = Math.max(15, Math.min(100, Math.round((airline.reputation + (stars - 3) * 1.4) * 10) / 10));
   lsWrite(STATIC_AIRLINE_STATE_KEY, store);
   return { success: true, airline, review };
+}
+
+// ============================================================================
+// 8. ELECTRICITY, NEPA ZONES, BACKUP EQUIPMENT & SUNDAY BILLING STATIC FALLBACK
+// ============================================================================
+
+const STATIC_ELEC_GRID_KEY = 'nl_static_v1_elec_grid';
+const STATIC_ELEC_USER_PREFIX = 'nl_static_v1_elec_user_';
+const STATIC_ELEC_LAST_CYCLE_KEY = 'nl_static_v1_elec_cycle_ms';
+
+function roundElec2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function broadcastStaticNepaUpdate(grid: Record<string, StatePowerCondition>): void {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('naija_life_nepa');
+      ch.postMessage({ type: 'nepa:grid', detailedGrid: grid, ts: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function getOrAdvanceStaticGrid(nowMs: number = Date.now()): Record<string, StatePowerCondition> {
+  let grid = lsRead<Record<string, StatePowerCondition> | null>(STATIC_ELEC_GRID_KEY, null);
+  if (!grid || !grid.lagos || !Array.isArray(grid.lagos.zones)) {
+    grid = buildInitialNationalPowerGrid(nowMs);
+    lsWrite(STATIC_ELEC_GRID_KEY, grid);
+    lsWrite(STATIC_ELEC_LAST_CYCLE_KEY, nowMs);
+    return grid;
+  }
+  const lastCycle = lsRead<number>(STATIC_ELEC_LAST_CYCLE_KEY, 0);
+  if (nowMs - lastCycle >= 15_000) {
+    grid = advanceNationalPowerGrid(grid, nowMs, 3);
+    lsWrite(STATIC_ELEC_GRID_KEY, grid);
+    lsWrite(STATIC_ELEC_LAST_CYCLE_KEY, nowMs);
+    broadcastStaticNepaUpdate(grid);
+  }
+  return grid;
+}
+
+function getStaticLegacySummary(grid: Record<string, StatePowerCondition>) {
+  const out: Record<string, { name: string; lightOn: boolean; voltage: number; megawatt: number }> = {};
+  for (const [k, st] of Object.entries(grid)) {
+    out[k] = {
+      name: st.stateName,
+      lightOn: st.country === 'canada' ? true : Boolean(st.lightOn),
+      voltage: st.country === 'canada' ? 120 : st.voltage,
+      megawatt: st.country === 'canada' ? 42000 : st.megawatt,
+    };
+  }
+  if (out['fct']) out['fct_abuja'] = { ...out['fct'], name: 'FCT Abuja' };
+  return out;
+}
+
+function getOrSeedStaticUserElec(
+  profile: UserProfile | null | undefined,
+  ownedProperties: PropertyAsset[] = []
+): UserElectricityState {
+  const uid = userKey(profile);
+  const nowMs = Date.now();
+  let userElec = lsRead<UserElectricityState | null>(`${STATIC_ELEC_USER_PREFIX}${uid}`, null);
+  if (!userElec && profile?.electricityState) {
+    userElec = JSON.parse(JSON.stringify(profile.electricityState));
+  }
+  if (!userElec) {
+    userElec = createEmptyUserElectricityState(nowMs);
+  }
+  for (const prop of ownedProperties) {
+    if (!prop?.id) continue;
+    if (!userElec.propertiesById[prop.id]) {
+      userElec.propertiesById[prop.id] = createPropertyElectricityState(prop, nowMs);
+    } else {
+      const cur = userElec.propertiesById[prop.id];
+      const { stateId, zoneId } = resolveNeighbourhoodZoneId(prop.stateId, `${prop.neighborhood} ${prop.title}`);
+      cur.propertyTitle = prop.title || cur.propertyTitle;
+      cur.stateId = stateId;
+      cur.zoneId = zoneId;
+      cur.country = stateId === 'canada' ? 'canada' : 'nigeria';
+      cur.currency = stateId === 'canada' ? 'CAD' : 'NGN';
+    }
+  }
+  return userElec;
+}
+
+function saveStaticUserElec(profile: UserProfile | null | undefined, state: UserElectricityState): void {
+  const uid = userKey(profile);
+  lsWrite(`${STATIC_ELEC_USER_PREFIX}${uid}`, state);
+}
+
+export function staticGetElectricityGrid() {
+  const detailedGrid = getOrAdvanceStaticGrid(Date.now());
+  return {
+    success: true,
+    grid: getStaticLegacySummary(detailedGrid),
+    detailedGrid,
+    serverTime: Date.now(),
+  };
+}
+
+export function staticOwnerToggleNepa(params: {
+  stateId?: string;
+  zoneId?: string;
+  lightOn?: boolean;
+  masterBlackout?: boolean;
+  masterPowerOn?: boolean;
+}) {
+  const cur = getOrAdvanceStaticGrid(Date.now());
+  const next = applyOwnerGridOverride(cur, params, Date.now());
+  lsWrite(STATIC_ELEC_GRID_KEY, next);
+  lsWrite(STATIC_ELEC_LAST_CYCLE_KEY, Date.now());
+  broadcastStaticNepaUpdate(next);
+  return {
+    success: true,
+    grid: getStaticLegacySummary(next),
+    detailedGrid: next,
+  };
+}
+
+export function staticSyncElectricityState(
+  profile: UserProfile | null | undefined,
+  params: {
+    ownedProperties: PropertyAsset[];
+    weatherByState?: Record<string, WeatherLightSnapshot>;
+  }
+) {
+  const nowMs = Date.now();
+  const grid = getOrAdvanceStaticGrid(nowMs);
+  let userElec = getOrSeedStaticUserElec(profile, params.ownedProperties || []);
+  let workingProfile = profile ? { ...profile } : undefined;
+  const newAlerts: UserElectricityState['recentAlerts'] = [];
+
+  for (const [propId, propState] of Object.entries(userElec.propertiesById)) {
+    const { zone } = resolveZoneForProperty(grid, propState.stateId, propState.neighborhood);
+    const weather =
+      params.weatherByState?.[propState.stateId] ||
+      params.weatherByState?.[normalizePowerStateId(propState.stateId)];
+    const tick = reconcilePropertyPowerTick({
+      propState,
+      zone,
+      weather,
+      nowMs,
+    });
+    userElec.propertiesById[propId] = tick.nextProp;
+    if (tick.newAlerts.length > 0) newAlerts.push(...tick.newAlerts);
+  }
+
+  let updatedAccount: any = null;
+  const createdDate = profile?.createdAt && /^\d{4}-\d{2}-\d{2}/.test(profile.createdAt)
+    ? profile.createdAt.slice(0, 10)
+    : undefined;
+
+  const billingRes = processWeeklySundayElectricityBilling({
+    userElec,
+    nowMs,
+    createdDate,
+    debitBank: (currency, amountMajor, bill) => {
+      if (!workingProfile) return { ok: false, error: 'Profile unavailable' };
+      const res = applyWalletMutationToProfile(workingProfile, {
+        currency,
+        deltaMajor: -amountMajor,
+        title: `Electricity Bill (${bill.propertyTitle} · ${bill.weekKey})`,
+        category: 'electricity',
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      workingProfile = { ...workingProfile, ...res.account };
+      updatedAccount = res.account;
+      return { ok: true, receiptRef: res.receipt.referenceNo };
+    },
+  });
+
+  userElec = billingRes.nextState;
+  if (newAlerts.length > 0) {
+    userElec.recentAlerts = [...newAlerts, ...(userElec.recentAlerts || [])].slice(0, 60);
+  }
+  userElec.updatedAtMs = nowMs;
+  saveStaticUserElec(profile, userElec);
+
+  return {
+    success: true,
+    grid,
+    userState: userElec,
+    processedBills: billingRes.processedBills,
+    alerts: [...newAlerts, ...billingRes.alerts],
+    account: updatedAccount,
+  };
+}
+
+export function staticBuyPowerEquipment(
+  profile: UserProfile | null | undefined,
+  params: {
+    propertyId: string;
+    kind: 'generator' | 'inverter' | 'solar' | 'ats_changeover' | 'soundproof_box';
+    modelId: string;
+    ownedProperties: PropertyAsset[];
+  }
+) {
+  const nowMs = Date.now();
+  const grid = getOrAdvanceStaticGrid(nowMs);
+  const userElec = getOrSeedStaticUserElec(profile, params.ownedProperties || []);
+  const prop = userElec.propertiesById[params.propertyId];
+  if (!prop) return { success: false, error: 'Property not found in your Electricity registry.' };
+
+  const cur = prop.currency;
+  let price = 0;
+  let title = '';
+
+  if (params.kind === 'ats_changeover') {
+    if (!prop.generator) return { success: false, error: 'Install a Generator on this property first.' };
+    if (prop.generator.hasChangeoverSwitch) return { success: false, error: 'Automatic Changeover (ATS) already installed.' };
+    price = cur === 'CAD' ? GENERATOR_ACCESSORIES.changeoverSwitch.priceCAD : GENERATOR_ACCESSORIES.changeoverSwitch.priceNGN;
+    title = `${GENERATOR_ACCESSORIES.changeoverSwitch.name} (${prop.propertyTitle})`;
+  } else if (params.kind === 'soundproof_box') {
+    if (!prop.generator) return { success: false, error: 'Install a Generator on this property first.' };
+    if (prop.generator.hasSoundproofEnclosure) return { success: false, error: 'Acoustic Soundproof Box already installed.' };
+    price = cur === 'CAD' ? GENERATOR_ACCESSORIES.soundproofEnclosure.priceCAD : GENERATOR_ACCESSORIES.soundproofEnclosure.priceNGN;
+    title = `${GENERATOR_ACCESSORIES.soundproofEnclosure.name} (${prop.propertyTitle})`;
+  } else if (params.kind === 'generator') {
+    const spec = GENERATOR_CATALOG.find((g) => g.modelId === params.modelId);
+    if (!spec) return { success: false, error: 'Invalid generator model.' };
+    price = cur === 'CAD' ? spec.priceCAD : spec.priceNGN;
+    title = `Install ${spec.name} (${prop.propertyTitle})`;
+  } else if (params.kind === 'inverter') {
+    const spec = INVERTER_CATALOG.find((i) => i.modelId === params.modelId);
+    if (!spec) return { success: false, error: 'Invalid inverter model.' };
+    price = cur === 'CAD' ? spec.priceCAD : spec.priceNGN;
+    title = `Install ${spec.name} (${prop.propertyTitle})`;
+  } else if (params.kind === 'solar') {
+    const spec = SOLAR_CATALOG.find((s) => s.modelId === params.modelId);
+    if (!spec) return { success: false, error: 'Invalid solar system model.' };
+    price = cur === 'CAD' ? spec.priceCAD : spec.priceNGN;
+    title = `Install ${spec.name} (${prop.propertyTitle})`;
+  } else {
+    return { success: false, error: 'Unsupported equipment type.' };
+  }
+
+  const debit = applyWalletMutationToProfile(profile, {
+    currency: cur,
+    deltaMajor: -price,
+    title,
+    category: 'power_equipment',
+  });
+  if (!debit.ok) return { success: false, error: debit.error };
+
+  if (params.kind === 'ats_changeover' && prop.generator) {
+    prop.generator.hasChangeoverSwitch = true;
+  } else if (params.kind === 'soundproof_box' && prop.generator) {
+    prop.generator.hasSoundproofEnclosure = true;
+  } else if (params.kind === 'generator') {
+    const spec = GENERATOR_CATALOG.find((g) => g.modelId === params.modelId)!;
+    prop.generator = {
+      id: `gen_${nowMs}`,
+      modelId: spec.modelId,
+      name: spec.name,
+      tier: spec.tier,
+      capacityWatts: spec.capacityWatts,
+      kvaRating: spec.kvaRating,
+      fuelType: spec.fuelType,
+      tankCapacityLiters: spec.tankCapacityLiters,
+      currentFuelLiters: roundElec2(spec.tankCapacityLiters * 0.35),
+      consumptionLitersPerHour: spec.consumptionLitersPerHour,
+      conditionPct: 100,
+      isRunning: false,
+      hasChangeoverSwitch: spec.tier === 'industrial',
+      hasSoundproofEnclosure: spec.tier === 'industrial' || spec.tier === 'large',
+      runtimeHours: 0,
+      installLocation: 'exterior_compound',
+      installedAtMs: nowMs,
+    };
+  } else if (params.kind === 'inverter') {
+    const spec = INVERTER_CATALOG.find((i) => i.modelId === params.modelId)!;
+    prop.inverter = {
+      id: `inv_${nowMs}`,
+      modelId: spec.modelId,
+      name: spec.name,
+      tier: spec.tier,
+      capacityWatts: spec.capacityWatts,
+      batteryCapacityWh: spec.batteryCapacityWh,
+      storedWh: Math.round(spec.batteryCapacityWh * 0.85),
+      chargePct: 85,
+      batteryHealthPct: 100,
+      conditionPct: 100,
+      isEnabled: true,
+      isCharging: false,
+      cycleCount: 0,
+      installedAtMs: nowMs,
+    };
+  } else if (params.kind === 'solar') {
+    const spec = SOLAR_CATALOG.find((s) => s.modelId === params.modelId)!;
+    prop.solar = {
+      id: `sol_${nowMs}`,
+      modelId: spec.modelId,
+      name: spec.name,
+      tier: spec.tier,
+      panelCapacityWatts: spec.panelCapacityWatts,
+      batteryCapacityWh: spec.batteryCapacityWh,
+      storedWh: Math.round(spec.batteryCapacityWh * 0.8),
+      chargePct: 80,
+      batteryHealthPct: 100,
+      panelCleanlinessPct: 100,
+      systemConditionPct: 100,
+      isEnabled: true,
+      currentGenerationWatts: Math.round(spec.panelCapacityWatts * 0.75),
+      weatherEfficiencyPct: 85,
+      installedAtMs: nowMs,
+    };
+  }
+
+  userElec.updatedAtMs = nowMs;
+  saveStaticUserElec(profile, userElec);
+  return { success: true, grid, userState: userElec, account: debit.account };
+}
+
+export function staticBuyGeneratorFuel(
+  profile: UserProfile | null | undefined,
+  params: { propertyId: string; liters: number; ownedProperties: PropertyAsset[] }
+) {
+  const nowMs = Date.now();
+  const grid = getOrAdvanceStaticGrid(nowMs);
+  const userElec = getOrSeedStaticUserElec(profile, params.ownedProperties || []);
+  const prop = userElec.propertiesById[params.propertyId];
+  if (!prop?.generator) return { success: false, error: 'No generator installed at this property.' };
+
+  const spaceLeft = Math.max(0, prop.generator.tankCapacityLiters - prop.generator.currentFuelLiters);
+  if (spaceLeft <= 0.1) return { success: false, error: 'Generator fuel tank is already full.' };
+
+  const actualLiters = roundElec2(Math.min(spaceLeft, Math.max(1, Number(params.liters || 5))));
+  const fuelType = prop.generator.fuelType;
+  const unitPrice = FUEL_PRICE_PER_LITER[fuelType][prop.currency];
+  const totalCost = prop.currency === 'CAD' ? roundElec2(actualLiters * unitPrice) : Math.round(actualLiters * unitPrice);
+
+  const debit = applyWalletMutationToProfile(profile, {
+    currency: prop.currency,
+    deltaMajor: -totalCost,
+    title: `Buy ${actualLiters}L ${fuelType.toUpperCase()} (${prop.propertyTitle})`,
+    category: 'fuel',
+  });
+  if (!debit.ok) return { success: false, error: debit.error };
+
+  prop.generator.currentFuelLiters = roundElec2(Math.min(prop.generator.tankCapacityLiters, prop.generator.currentFuelLiters + actualLiters));
+  userElec.fuelHistory = [
+    {
+      id: `fuelrec_${nowMs}`,
+      propertyId: prop.propertyId,
+      fuelType,
+      liters: actualLiters,
+      unitPriceMajor: unitPrice,
+      totalCostMajor: totalCost,
+      currency: prop.currency,
+      createdAtMs: nowMs,
+    },
+    ...(userElec.fuelHistory || []),
+  ].slice(0, 100);
+  userElec.updatedAtMs = nowMs;
+  saveStaticUserElec(profile, userElec);
+  return { success: true, grid, userState: userElec, account: debit.account };
+}
+
+export function staticPerformPowerMaintenance(
+  profile: UserProfile | null | undefined,
+  params: { propertyId: string; serviceId: string; ownedProperties: PropertyAsset[] }
+) {
+  const nowMs = Date.now();
+  const grid = getOrAdvanceStaticGrid(nowMs);
+  const userElec = getOrSeedStaticUserElec(profile, params.ownedProperties || []);
+  const prop = userElec.propertiesById[params.propertyId];
+  if (!prop) return { success: false, error: 'Property not found.' };
+
+  const spec = MAINTENANCE_SERVICES.find((s) => s.id === params.serviceId);
+  if (!spec) return { success: false, error: 'Invalid maintenance service.' };
+  if (spec.equipmentType === 'generator' && !prop.generator) return { success: false, error: 'No generator installed here.' };
+  if (spec.equipmentType === 'inverter' && !prop.inverter) return { success: false, error: 'No inverter installed here.' };
+  if (spec.equipmentType === 'solar' && !prop.solar) return { success: false, error: 'No solar system installed here.' };
+
+  const cost = prop.currency === 'CAD' ? spec.priceCAD : spec.priceNGN;
+  const debit = applyWalletMutationToProfile(profile, {
+    currency: prop.currency,
+    deltaMajor: -cost,
+    title: `${spec.title} (${prop.propertyTitle})`,
+    category: 'power_maintenance',
+  });
+  if (!debit.ok) return { success: false, error: debit.error };
+
+  if (spec.equipmentType === 'generator' && prop.generator) {
+    prop.generator.conditionPct = Math.min(100, Math.round(prop.generator.conditionPct + spec.conditionDelta));
+    prop.generator.lastServicedAtMs = nowMs;
+  } else if (spec.equipmentType === 'inverter' && prop.inverter) {
+    prop.inverter.conditionPct = Math.min(100, Math.round(prop.inverter.conditionPct + spec.conditionDelta));
+    if (spec.healthDelta) {
+      prop.inverter.batteryHealthPct = Math.min(100, Math.round(prop.inverter.batteryHealthPct + spec.healthDelta));
+      if (spec.healthDelta >= 100) {
+        prop.inverter.storedWh = prop.inverter.batteryCapacityWh;
+        prop.inverter.chargePct = 100;
+      }
+    }
+    prop.inverter.lastServicedAtMs = nowMs;
+  } else if (spec.equipmentType === 'solar' && prop.solar) {
+    prop.solar.systemConditionPct = Math.min(100, Math.round(prop.solar.systemConditionPct + spec.conditionDelta));
+    if (spec.cleanlinessDelta) {
+      prop.solar.panelCleanlinessPct = 100;
+      prop.solar.lastCleanedAtMs = nowMs;
+    }
+    if (spec.healthDelta) {
+      prop.solar.batteryHealthPct = Math.min(100, Math.round(prop.solar.batteryHealthPct + spec.healthDelta));
+      if (spec.healthDelta >= 100) {
+        prop.solar.storedWh = prop.solar.batteryCapacityWh;
+        prop.solar.chargePct = 100;
+      }
+    }
+    prop.solar.lastServicedAtMs = nowMs;
+  }
+
+  userElec.maintenanceHistory = [
+    {
+      id: `pmaint_${nowMs}`,
+      propertyId: prop.propertyId,
+      equipmentType: spec.equipmentType,
+      serviceId: spec.id,
+      serviceTitle: spec.title,
+      costMajor: cost,
+      currency: prop.currency,
+      conditionRestoredPct: spec.conditionDelta,
+      createdAtMs: nowMs,
+    },
+    ...(userElec.maintenanceHistory || []),
+  ].slice(0, 100);
+  userElec.updatedAtMs = nowMs;
+  saveStaticUserElec(profile, userElec);
+  return { success: true, grid, userState: userElec, account: debit.account };
+}
+
+export function staticPayElectricityBill(
+  profile: UserProfile | null | undefined,
+  params: { billId: string; ownedProperties: PropertyAsset[] }
+) {
+  const nowMs = Date.now();
+  const grid = getOrAdvanceStaticGrid(nowMs);
+  const userElec = getOrSeedStaticUserElec(profile, params.ownedProperties || []);
+  const bill = userElec.bills.find((b) => b.id === params.billId);
+  if (!bill) return { success: false, error: 'Electricity bill not found.' };
+  if (bill.status === 'PAID') return { success: false, error: 'Electricity bill already settled.' };
+
+  const prop = userElec.propertiesById[bill.propertyId];
+  const tariff = TARIFF_RATES[bill.tariffCategory || 'residential'];
+  const reconnectFee =
+    prop?.publicGridDisconnected
+      ? bill.currency === 'CAD'
+        ? tariff.reconnectFeeCAD
+        : tariff.reconnectFeeNGN
+      : 0;
+  const totalPayable = bill.currency === 'CAD' ? roundElec2(bill.amountMajor + reconnectFee) : Math.round(bill.amountMajor + reconnectFee);
+
+  const debit = applyWalletMutationToProfile(profile, {
+    currency: bill.currency,
+    deltaMajor: -totalPayable,
+    title: `Settle Electricity Bill (${bill.propertyTitle} · ${bill.weekKey})${reconnectFee > 0 ? ' + Reconnection' : ''}`,
+    category: 'electricity',
+  });
+  if (!debit.ok) return { success: false, error: debit.error };
+
+  bill.status = 'PAID';
+  bill.paidAtMs = nowMs;
+  bill.receiptRef = debit.receipt.referenceNo;
+
+  if (prop) {
+    const remainingUnpaid = userElec.bills.filter((b) => b.propertyId === prop.propertyId && b.status !== 'PAID').length;
+    prop.unpaidSundaysCount = remainingUnpaid;
+    if (remainingUnpaid === 0 && prop.publicGridDisconnected) {
+      prop.publicGridDisconnected = false;
+      userElec.recentAlerts = [
+        {
+          id: `al_reconn_${nowMs}`,
+          propertyId: prop.propertyId,
+          propertyTitle: prop.propertyTitle,
+          zoneId: prop.zoneId,
+          country: prop.country,
+          kind: 'reconnected' as const,
+          title: 'Public Electricity Reconnected',
+          message: `Arrears cleared and grid supply restored for ${prop.propertyTitle}.`,
+          hasBackup: true,
+          createdAtMs: nowMs,
+        },
+        ...(userElec.recentAlerts || []),
+      ].slice(0, 60);
+    }
+  }
+
+  userElec.updatedAtMs = nowMs;
+  saveStaticUserElec(profile, userElec);
+  return { success: true, grid, userState: userElec, account: debit.account };
+}
+
+export function staticUpdatePowerControls(
+  profile: UserProfile | null | undefined,
+  params: {
+    propertyId: string;
+    ownedProperties: PropertyAsset[];
+    settingsPatch?: Partial<PowerManagementSettings>;
+    applianceToggle?: { key: ApplianceKey; enabled: boolean };
+    generatorRunning?: boolean;
+    inverterEnabled?: boolean;
+    solarEnabled?: boolean;
+  }
+) {
+  const nowMs = Date.now();
+  const grid = getOrAdvanceStaticGrid(nowMs);
+  const userElec = getOrSeedStaticUserElec(profile, params.ownedProperties || []);
+  const prop = userElec.propertiesById[params.propertyId];
+  if (!prop) return { success: false, error: 'Property not found.' };
+
+  if (params.settingsPatch) {
+    prop.settings = { ...prop.settings, ...params.settingsPatch };
+  }
+  if (params.applianceToggle) {
+    prop.connectedAppliances = {
+      ...prop.connectedAppliances,
+      [params.applianceToggle.key]: Boolean(params.applianceToggle.enabled),
+    };
+  }
+  if (typeof params.generatorRunning === 'boolean') {
+    if (!prop.generator) return { success: false, error: 'No generator installed at this property.' };
+    if (params.generatorRunning) {
+      if (prop.generator.currentFuelLiters <= 0.01) {
+        return { success: false, error: `Cannot start generator: ${prop.generator.fuelType.toUpperCase()} tank is empty!` };
+      }
+      if (prop.generator.conditionPct <= 5) {
+        return { success: false, error: 'Cannot start generator: severe wear. Service it first!' };
+      }
+    }
+    prop.generator.isRunning = params.generatorRunning;
+  }
+  if (typeof params.inverterEnabled === 'boolean' && prop.inverter) {
+    prop.inverter.isEnabled = params.inverterEnabled;
+  }
+  if (typeof params.solarEnabled === 'boolean' && prop.solar) {
+    prop.solar.isEnabled = params.solarEnabled;
+  }
+
+  const { zone } = resolveZoneForProperty(grid, prop.stateId, prop.neighborhood);
+  const tick = reconcilePropertyPowerTick({ propState: prop, zone, nowMs });
+  userElec.propertiesById[params.propertyId] = tick.nextProp;
+  userElec.updatedAtMs = nowMs;
+  saveStaticUserElec(profile, userElec);
+  return { success: true, grid, userState: userElec };
 }
 

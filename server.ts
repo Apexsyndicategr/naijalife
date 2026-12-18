@@ -36,6 +36,7 @@ import { dealershipEngine } from './src/server/dealershipEngine.ts';
 import { BANK_CATALOG, bankingEngine } from './src/server/bankingEngine.ts';
 import { hotelEngine } from './src/server/hotelEngine.ts';
 import { airlineEngine } from './src/server/airlineEngine.ts';
+import { ElectricityEngine } from './src/server/electricityEngine.ts';
 import {
   OWNER_INITIAL_CAD_CENTS,
   OWNER_INITIAL_NGN_KOBO,
@@ -429,7 +430,6 @@ app.patch('/api/suggestions/:id', async (req, res) => {
 // =========================================================================
 const DB_DIR = path.resolve(__dirname, 'server_data');
 const CITIZENS_FILE = path.resolve(DB_DIR, 'citizens.json');
-const NEPA_FILE = path.resolve(DB_DIR, 'nepa_grid.json');
 const BROADCAST_FILE = path.resolve(DB_DIR, 'broadcast_track.json');
 
 interface CitizenRecord {
@@ -439,86 +439,13 @@ interface CitizenRecord {
 
 let globalRefreshCounter = 1;
 
-// Initialize or load NEPA grid state (All 36 States + FCT + Canada)
-const ALL_STATES_LIST = [
-  'abia', 'adamawa', 'akwa_ibom', 'anambra', 'bauchi', 'bayelsa', 'benue', 'borno',
-  'cross_river', 'delta', 'ebonyi', 'edo', 'ekiti', 'enugu', 'fct', 'gombe',
-  'imo', 'jigawa', 'kaduna', 'kano', 'katsina', 'kebbi', 'kogi', 'kwara',
-  'lagos', 'nasarawa', 'niger', 'ogun', 'ondo', 'osun', 'oyo', 'plateau',
-  'rivers', 'sokoto', 'taraba', 'yobe', 'zamfara', 'canada'
-];
+// Unified National & Neighbourhood Electricity Engine (36 States + FCT + Canada)
+const electricityEngine = new ElectricityEngine(DB_DIR);
 
-function initDefaultNepaGrid(): Record<string, { name: string; lightOn: boolean; voltage: number; megawatt: number }> {
-  const grid: Record<string, { name: string; lightOn: boolean; voltage: number; megawatt: number }> = {};
-  for (const s of ALL_STATES_LIST) {
-    if (s === 'canada') {
-      grid[s] = { name: 'Canada (Hydro-Québec / Ontario Grid)', lightOn: true, voltage: 120, megawatt: 42000 };
-    } else {
-      const formattedName = s === 'fct' ? 'FCT Abuja' : s.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-      // Dynamic realistic baseline: ~50% of states have light, ~50% in blackout
-      const lightOn = Math.random() > 0.48;
-      grid[s] = {
-        name: formattedName,
-        lightOn,
-        voltage: lightOn ? 200 + Math.floor(Math.random() * 25) : 0,
-        megawatt: lightOn ? 1800 + Math.floor(Math.random() * 1500) : 0,
-      };
-    }
-  }
-  // Alias fct_abuja to fct
-  grid['fct_abuja'] = { ...grid['fct'], name: 'FCT Abuja' };
-  return grid;
-}
-
-function loadNepaGrid(): Record<string, { name: string; lightOn: boolean; voltage: number; megawatt: number }> {
-  try {
-    if (fs.existsSync(NEPA_FILE)) {
-      const data = JSON.parse(fs.readFileSync(NEPA_FILE, 'utf-8'));
-      // Ensure Canada is ALWAYS locked 100% on
-      data['canada'] = { name: 'Canada (Hydro-Québec / Ontario Grid)', lightOn: true, voltage: 120, megawatt: 42000 };
-      if (data['fct']) data['fct_abuja'] = { ...data['fct'], name: 'FCT Abuja' };
-      else if (data['fct_abuja']) data['fct'] = { ...data['fct_abuja'], name: 'FCT Abuja' };
-      return data;
-    }
-  } catch (err) {
-    console.error('Error loading NEPA grid:', err);
-  }
-  return initDefaultNepaGrid();
-}
-
-function saveNepaGrid(grid: Record<string, { name: string; lightOn: boolean; voltage: number; megawatt: number }>) {
-  try {
-    if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
-    // Guarantee Canada is always ON before saving
-    grid['canada'] = { name: 'Canada (Hydro-Québec / Ontario Grid)', lightOn: true, voltage: 120, megawatt: 42000 };
-    if (grid['fct']) grid['fct_abuja'] = { ...grid['fct'], name: 'FCT Abuja' };
-    fs.writeFileSync(NEPA_FILE, JSON.stringify(grid, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error saving NEPA grid:', err);
-  }
-}
-
-let nepaGrid = loadNepaGrid();
-
-// Dynamic automatic NEPA power grid cycle: runs every 15 seconds
-// Automatically fluctuates power across 2-3 random Nigerian states (toggling between outage and light on with realistic voltage)
-// Keeps Canada strictly 100% immune (24/7 hydro)
+// Dynamic automatic NEPA power grid cycle: runs every 15 seconds across Nigerian neighbourhood feeders
+// Keeps Canada strictly 100% immune (24/7 uninterrupted hydro supply)
 setInterval(() => {
-  const nigerianStates = ALL_STATES_LIST.filter((s) => s !== 'canada');
-  const countToShift = Math.floor(Math.random() * 2) + 2; // 2 or 3 states shift each cycle
-  for (let i = 0; i < countToShift; i++) {
-    const randomState = nigerianStates[Math.floor(Math.random() * nigerianStates.length)];
-    if (nepaGrid[randomState]) {
-      const newLightStatus = !nepaGrid[randomState].lightOn;
-      nepaGrid[randomState].lightOn = newLightStatus;
-      nepaGrid[randomState].voltage = newLightStatus ? 198 + Math.floor(Math.random() * 27) : 0;
-      nepaGrid[randomState].megawatt = newLightStatus ? 1850 + Math.floor(Math.random() * 1400) : 0;
-    }
-  }
-  // Guarantee Canada never changes
-  nepaGrid['canada'] = { name: 'Canada (Hydro-Québec / Ontario Grid)', lightOn: true, voltage: 120, megawatt: 42000 };
-  if (nepaGrid['fct']) nepaGrid['fct_abuja'] = { ...nepaGrid['fct'], name: 'FCT Abuja' };
-  saveNepaGrid(nepaGrid);
+  electricityEngine.advanceGridCycle(Date.now());
   globalRefreshCounter++;
 }, 15 * 1000);
 
@@ -775,14 +702,19 @@ app.get('/api/global/status', (req, res) => {
   return res.json({
     globalRefreshCounter,
     activeTrack: currentBroadcastTrack,
-    nepaGrid,
+    nepaGrid: electricityEngine.getLegacyNepaSummary(),
+    detailedGrid: electricityEngine.grid,
     serverTime: Date.now(),
   });
 });
 
 // 8. NEPA GRID STATUS & OWNER CONTROL ROOM
 app.get('/api/nepa/grid', (req, res) => {
-  return res.json({ success: true, grid: nepaGrid });
+  return res.json({
+    success: true,
+    grid: electricityEngine.getLegacyNepaSummary(),
+    detailedGrid: electricityEngine.grid,
+  });
 });
 
 app.post('/api/nepa/toggle', async (req, res) => {
@@ -793,46 +725,30 @@ app.post('/api/nepa/toggle', async (req, res) => {
     });
   }
 
-  const { stateId, lightOn, masterBlackout, masterPowerOn } = req.body;
-
-  if (masterBlackout) {
-    for (const s of ALL_STATES_LIST) {
-      if (s === 'canada') continue;
-      nepaGrid[s].lightOn = false;
-      nepaGrid[s].voltage = 0;
-      nepaGrid[s].megawatt = 0;
-    }
-  } else if (masterPowerOn) {
-    for (const s of ALL_STATES_LIST) {
-      nepaGrid[s].lightOn = true;
-      nepaGrid[s].voltage = s === 'canada' ? 120 : 230;
-      nepaGrid[s].megawatt = s === 'canada' ? 42000 : 3200;
-    }
-  } else if (stateId) {
-    const targetKey = (stateId === 'fct_abuja') ? 'fct' : stateId;
-    if (targetKey === 'canada') {
-      nepaGrid['canada'].lightOn = true;
-      nepaGrid['canada'].voltage = 120;
-      nepaGrid['canada'].megawatt = 42000;
-      return res.status(400).json({
-        error: 'Canada power is 24/7 permanent hydro power. No NEPA cuts in Canada!',
-        grid: nepaGrid,
-      });
-    }
-    if (nepaGrid[targetKey]) {
-      nepaGrid[targetKey].lightOn = !!lightOn;
-      nepaGrid[targetKey].voltage = lightOn ? 225 : 0;
-      nepaGrid[targetKey].megawatt = lightOn ? 2800 : 0;
-      if (targetKey === 'fct') {
-        nepaGrid['fct_abuja'] = { ...nepaGrid['fct'], name: 'FCT Abuja' };
-      }
-    }
+  const { stateId, zoneId, lightOn, masterBlackout, masterPowerOn } = req.body || {};
+  const targetKey = stateId === 'fct_abuja' ? 'fct' : stateId;
+  if (targetKey === 'canada') {
+    return res.status(400).json({
+      error: 'Canada power is 24/7 permanent hydro power. No NEPA cuts in Canada!',
+      grid: electricityEngine.getLegacyNepaSummary(),
+      detailedGrid: electricityEngine.grid,
+    });
   }
 
-  saveNepaGrid(nepaGrid);
+  electricityEngine.ownerOverride({
+    stateId: targetKey,
+    zoneId,
+    lightOn,
+    masterBlackout: Boolean(masterBlackout),
+    masterPowerOn: Boolean(masterPowerOn),
+  });
   globalRefreshCounter++;
 
-  return res.json({ success: true, grid: nepaGrid });
+  return res.json({
+    success: true,
+    grid: electricityEngine.getLegacyNepaSummary(),
+    detailedGrid: electricityEngine.grid,
+  });
 });
 
 // =========================================================================
@@ -3575,6 +3491,159 @@ app.post('/api/flights/review', async (req, res) => {
   });
   if (!out.ok) return res.status(400).json({ error: out.error });
   return res.json({ success: true, airline: out.airline, review: out.review });
+});
+
+// =========================================================================
+// ELECTRICITY, NEPA ZONES, BACKUP SYSTEMS & SUNDAY WEEKLY BILLING API
+// =========================================================================
+app.get('/api/electricity/grid', (_req, res) => {
+  return res.json({
+    success: true,
+    grid: electricityEngine.getLegacyNepaSummary(),
+    detailedGrid: electricityEngine.grid,
+    serverTime: Date.now(),
+  });
+});
+
+app.post('/api/electricity/sync', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const ownedProperties = Array.isArray(req.body?.ownedProperties) ? req.body.ownedProperties : [];
+  const weatherByState = req.body?.weatherByState && typeof req.body.weatherByState === 'object' ? req.body.weatherByState : undefined;
+  const clientSeedState = req.body?.clientSeedState || null;
+  const out = electricityEngine.syncAndTickUser({
+    uid: tokenRes.user.uid,
+    ownedProperties,
+    weatherByState,
+    economy: economyEngine,
+    clientSeedState,
+  });
+  return res.json({
+    success: true,
+    grid: electricityEngine.grid,
+    userState: out.userState,
+    processedBills: out.processedBills,
+    alerts: out.alerts,
+    account: out.account,
+  });
+});
+
+app.post('/api/electricity/buy-equipment', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const out = electricityEngine.buyEquipment({
+    uid: tokenRes.user.uid,
+    propertyId: String(req.body?.propertyId || ''),
+    kind: req.body?.kind,
+    modelId: String(req.body?.modelId || ''),
+    ownedProperties: Array.isArray(req.body?.ownedProperties) ? req.body.ownedProperties : [],
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({
+    success: true,
+    grid: electricityEngine.grid,
+    userState: out.userState,
+    account: out.account,
+  });
+});
+
+app.post('/api/electricity/buy-fuel', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const out = electricityEngine.buyFuel({
+    uid: tokenRes.user.uid,
+    propertyId: String(req.body?.propertyId || ''),
+    liters: Number(req.body?.liters || 10),
+    ownedProperties: Array.isArray(req.body?.ownedProperties) ? req.body.ownedProperties : [],
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({
+    success: true,
+    grid: electricityEngine.grid,
+    userState: out.userState,
+    account: out.account,
+  });
+});
+
+app.post('/api/electricity/maintenance', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const out = electricityEngine.performMaintenance({
+    uid: tokenRes.user.uid,
+    propertyId: String(req.body?.propertyId || ''),
+    serviceId: String(req.body?.serviceId || ''),
+    ownedProperties: Array.isArray(req.body?.ownedProperties) ? req.body.ownedProperties : [],
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({
+    success: true,
+    grid: electricityEngine.grid,
+    userState: out.userState,
+    account: out.account,
+  });
+});
+
+app.post('/api/electricity/pay-bill', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  await ensureBackendAccount(tokenRes.user);
+  const out = electricityEngine.payUnpaidBill({
+    uid: tokenRes.user.uid,
+    billId: String(req.body?.billId || ''),
+    ownedProperties: Array.isArray(req.body?.ownedProperties) ? req.body.ownedProperties : [],
+    economy: economyEngine,
+    requestId: req.body?.requestId,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({
+    success: true,
+    grid: electricityEngine.grid,
+    userState: out.userState,
+    account: out.account,
+  });
+});
+
+app.post('/api/electricity/controls', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  const out = electricityEngine.updatePropertyControls({
+    uid: tokenRes.user.uid,
+    propertyId: String(req.body?.propertyId || ''),
+    ownedProperties: Array.isArray(req.body?.ownedProperties) ? req.body.ownedProperties : [],
+    settingsPatch: req.body?.settingsPatch,
+    applianceToggle: req.body?.applianceToggle,
+    generatorRunning: typeof req.body?.generatorRunning === 'boolean' ? req.body.generatorRunning : undefined,
+    inverterEnabled: typeof req.body?.inverterEnabled === 'boolean' ? req.body.inverterEnabled : undefined,
+    solarEnabled: typeof req.body?.solarEnabled === 'boolean' ? req.body.solarEnabled : undefined,
+  });
+  if (!out.ok) return res.status(400).json({ error: out.error });
+  return res.json({
+    success: true,
+    grid: electricityEngine.grid,
+    userState: out.userState,
+  });
 });
 
 // Real-time meteorological cache (keyed by lat/lon, 10-min TTL)

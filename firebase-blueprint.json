@@ -401,6 +401,10 @@
           "type": "string",
           "maxLength": 64
         },
+        "electricityState": {
+          "type": "object",
+          "description": "Per-property NEPA, Solar, Inverter, Generator, fuel, maintenance, and Sunday weekly billing state."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

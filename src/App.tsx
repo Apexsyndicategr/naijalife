@@ -59,6 +59,7 @@ import { calculateInterstateTrip } from './utils/travelPricing';
 import { registerRealPlayerOnline } from './utils/multiplayerOnline';
 import { NIGERIA_36_STATES_ALPHABETICAL } from './data/stateLocationsData';
 import { CANADA_STATE_DATA } from './data/canadaLocations150';
+import { normalizeStateId } from './utils/stateUtils';
 import {
   saveGameState,
   loadSavedGame,
@@ -834,7 +835,7 @@ export const SKILL_COURSES: SkillTrainingCourse[] = [
    6. WEB AUDIO SYNTHESIZER
    ========================================================================= */
 
-function playSynth(type: 'coin' | 'alert' | 'stamp' | 'plane' | 'eat' | 'siren') {
+function playSynth(type: 'coin' | 'alert' | 'stamp' | 'plane' | 'eat' | 'siren' | 'generator') {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
@@ -914,6 +915,29 @@ function playSynth(type: 'coin' | 'alert' | 'stamp' | 'plane' | 'eat' | 'siren')
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.7);
+    } else if (type === 'generator') {
+      const oscMain = ctx.createOscillator();
+      const oscSub = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      oscMain.type = 'sawtooth';
+      oscSub.type = 'triangle';
+      oscMain.frequency.setValueAtTime(52, ctx.currentTime);
+      oscMain.frequency.linearRampToValueAtTime(68, ctx.currentTime + 0.25);
+      oscSub.frequency.setValueAtTime(104, ctx.currentTime);
+      oscSub.frequency.linearRampToValueAtTime(132, ctx.currentTime + 0.25);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(240, ctx.currentTime);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.58);
+      oscMain.connect(filter);
+      oscSub.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      oscMain.start();
+      oscSub.start();
+      oscMain.stop(ctx.currentTime + 0.58);
+      oscSub.stop(ctx.currentTime + 0.58);
     }
   } catch {
     // Ignore audio permission errors
@@ -1039,7 +1063,7 @@ function ensureProfileWithMinorUnits(profile: UserProfile): UserProfile {
 }
 
 function resolveFullStateData(stateId: string | undefined | null, fallbackState?: any): any {
-  const cleanId = String(stateId || '').toLowerCase().trim();
+  const cleanId = normalizeStateId(stateId);
   if (cleanId === 'canada') {
     return CANADA_STATE_DATA;
   }
@@ -1048,7 +1072,7 @@ function resolveFullStateData(stateId: string | undefined | null, fallbackState?
     NIGERIA_36_STATES_ALPHABETICAL.find((s) => s.id === 'lagos') ||
     NIGERIA_36_STATES_ALPHABETICAL[0];
   const legacyMatch =
-    ALL_36_NIGERIAN_STATES.find((s) => s.id === cleanId) ||
+    ALL_36_NIGERIAN_STATES.find((s) => normalizeStateId(s.id) === cleanId) ||
     fallbackState ||
     ALL_36_NIGERIAN_STATES[0];
   return {
@@ -1089,12 +1113,34 @@ export default function App() {
   const [savedGamePreview, setSavedGamePreview] = useState<SavedGameState | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [lastAutoSaveTime, setLastAutoSaveTime] = useState<string>('');
-  const [nepaPopup, setNepaPopup] = useState<{ message: string; subMessage: string; hasSolar: boolean } | null>(null);
+  const [nepaPopup, setNepaPopup] = useState<{
+    message: string;
+    subMessage: string;
+    hasSolar: boolean;
+    variant?: 'outage' | 'restored' | 'backup' | 'bill';
+  } | null>(null);
+  const nepaPopupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [streetProgression, setStreetProgression] = useState<StreetProgressionState>(() =>
     getDefaultStreetProgression()
   );
   const [sharedStreetEvent, setSharedStreetEvent] = useState<SharedWorldStreetEvent | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const showNepaPopup = useCallback(
+    (popup: {
+      message: string;
+      subMessage: string;
+      hasSolar: boolean;
+      variant?: 'outage' | 'restored' | 'backup' | 'bill';
+    }) => {
+      if (nepaPopupTimerRef.current) clearTimeout(nepaPopupTimerRef.current);
+      setNepaPopup(popup);
+      nepaPopupTimerRef.current = setTimeout(() => {
+        setNepaPopup(null);
+      }, 5500);
+    },
+    []
+  );
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -1664,33 +1710,58 @@ export default function App() {
     []
   );
 
+  const flushPropertySaveRef = useRef<
+    ((nextOwned: PropertyAsset[], nextActive: PropertyAsset | null) => void) | null
+  >(null);
+
   const handleBuyOrRentProperty = (property: PropertyAsset, mode: 'rent' | 'buy') => {
+    const canonicalStateId = normalizeStateId(property.stateId) || normalizeStateId(currentState.id) || 'lagos';
+    const isCanadaProp = canonicalStateId === 'canada';
     const cost = mode === 'rent' ? property.annualRent : property.buyPrice;
-    if (wallet.NGN < cost) {
-      addLog('finance', `Insufficient funds to ${mode} ${property.title} (Requires ₦${cost.toLocaleString()}).`);
-      showToast(`Insufficient funds! Requires ₦${cost.toLocaleString()}.`);
-      triggerSound('alert');
-      return;
+
+    if (!isCanadaProp) {
+      const effectiveNgn = currentUser?.ngnKobo ? minorToMajorNumber(currentUser.ngnKobo) : wallet.NGN;
+      if (effectiveNgn < cost) {
+        addLog('finance', `Insufficient funds to ${mode} ${property.title} (Requires ₦${cost.toLocaleString()}).`);
+        showToast(`Insufficient funds! Requires ₦${cost.toLocaleString()}.`);
+        triggerSound('alert');
+        return;
+      }
+      applyMinorDelta(-cost, 0, {
+        title: `${mode === 'rent' ? 'Rented' : 'Purchased'} ${property.title}`,
+        category: 'property',
+      });
     }
-    applyMinorDelta(-cost, 0, {
-      title: `${mode === 'rent' ? 'Rented' : 'Purchased'} ${property.title}`,
-      category: 'property',
-    });
+
     const updatedProp: PropertyAsset = {
       ...property,
+      stateId: canonicalStateId,
       isRented: mode === 'rent',
       isOwned: mode === 'buy',
     };
-    setOwnedProperties((prev) => [...prev.filter((p) => p.id !== property.id), updatedProp]);
+    const nextOwned = [...ownedProperties.filter((p) => p.id !== property.id), updatedProp];
+    setOwnedProperties(nextOwned);
     setActiveHome(updatedProp);
-    addLog('lifestyle', `Real Estate: ${mode === 'rent' ? 'Rented' : 'Purchased'} ${property.title} in ${property.neighborhood} (-₦${cost.toLocaleString()}).`);
+    flushPropertySaveRef.current?.(nextOwned, updatedProp);
+
+    if (isCanadaProp) {
+      addLog('lifestyle', `Canada Real Estate: ${mode === 'rent' ? 'Leased' : 'Purchased'} ${property.title} in ${property.neighborhood}.`);
+    } else {
+      addLog('lifestyle', `Real Estate: ${mode === 'rent' ? 'Rented' : 'Purchased'} ${property.title} in ${property.neighborhood} (-₦${cost.toLocaleString()}).`);
+      showToast(`🏡 ${mode === 'rent' ? 'Rented' : 'Purchased'} ${property.title}! Saved to your map & account.`);
+    }
     triggerSound('stamp');
   };
 
   const handleSelectActiveHome = (home: PropertyAsset) => {
-    setActiveHome(home);
-    addLog('lifestyle', `Set primary residence to ${home.title}.`);
-    showToast(`Home set to ${home.title}!`);
+    const normalizedHome: PropertyAsset = {
+      ...home,
+      stateId: normalizeStateId(home.stateId) || normalizeStateId(currentState.id) || 'lagos',
+    };
+    setActiveHome(normalizedHome);
+    flushPropertySaveRef.current?.(ownedProperties, normalizedHome);
+    addLog('lifestyle', `Set primary residence to ${normalizedHome.title}.`);
+    showToast(`Home set to ${normalizedHome.title}!`);
   };
 
   const handleBuyVehicle = (vehicle: VehicleAsset) => {
@@ -1878,7 +1949,7 @@ export default function App() {
 
   // Sound triggering
   const triggerSound = useCallback(
-    (type: 'coin' | 'alert' | 'stamp' | 'plane' | 'eat' | 'siren') => {
+    (type: 'coin' | 'alert' | 'stamp' | 'plane' | 'eat' | 'siren' | 'generator') => {
       if (soundEnabled) {
         playSynth(type);
       }
@@ -3132,6 +3203,11 @@ export default function App() {
       skills,
       travelHistory,
       streetProgression,
+      ownedProperties,
+      activeHome,
+      ownedVehicles,
+      activeVehicle,
+      investments,
       terminalLogs,
     };
   }, [
@@ -3162,6 +3238,11 @@ export default function App() {
     skills,
     travelHistory,
     streetProgression,
+    ownedProperties,
+    activeHome,
+    ownedVehicles,
+    activeVehicle,
+    investments,
     terminalLogs,
   ]);
 
@@ -3216,8 +3297,25 @@ export default function App() {
     if (saved.streetProgression) {
       setStreetProgression(normalizeStreetProgression(saved.streetProgression));
     }
-    if (Array.isArray(saved.ownedProperties)) setOwnedProperties(saved.ownedProperties);
-    if (saved.activeHome !== undefined) setActiveHome(saved.activeHome);
+    const fallbackStateId = normalizeStateId(cState?.id || bState?.id) || 'lagos';
+    if (Array.isArray(saved.ownedProperties)) {
+      setOwnedProperties(
+        saved.ownedProperties.map((p) => ({
+          ...p,
+          stateId: normalizeStateId(p.stateId) || fallbackStateId,
+        }))
+      );
+    }
+    if (saved.activeHome !== undefined) {
+      setActiveHome(
+        saved.activeHome
+          ? {
+              ...saved.activeHome,
+              stateId: normalizeStateId(saved.activeHome.stateId) || fallbackStateId,
+            }
+          : null
+      );
+    }
     if (Array.isArray(saved.ownedVehicles)) setOwnedVehicles(saved.ownedVehicles);
     if (saved.activeVehicle !== undefined) setActiveVehicle(saved.activeVehicle);
     if (Array.isArray(saved.investments)) setInvestments(saved.investments);
@@ -3236,6 +3334,35 @@ export default function App() {
       investments,
     };
   }, [buildCurrentSaveState, ownedProperties, activeHome, ownedVehicles, activeVehicle, investments]);
+
+  flushPropertySaveRef.current = (nextOwned, nextActive) => {
+    const baseSnapshot = buildCloudSaveSnapshot();
+    const updatedSnapshot: CloudGameSaveDoc['saveData'] = {
+      ...baseSnapshot,
+      savedAt: new Date().toISOString(),
+      savedAtFormatted: new Date().toLocaleString(),
+      ownedProperties: nextOwned,
+      activeHome: nextActive,
+    };
+    saveGameState(updatedSnapshot);
+    const uid = auth.currentUser?.uid || currentUser?.uid;
+    if (uid && auth.currentUser && auth.currentUser.emailVerified) {
+      syncGameSaveToCloud({
+        uid,
+        saveState: updatedSnapshot,
+        knownVersion: cloudSaveVersionRef.current,
+        clientUpdatedAtMs: Date.now(),
+      })
+        .then((res) => {
+          if (res.status === 'SYNCED') {
+            cloudSaveVersionRef.current = res.version;
+            setCloudSyncStatus('synced');
+            setLastAutoSaveTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+          }
+        })
+        .catch(() => {});
+    }
+  };
 
   const persistTravelLocationRef = useRef<
     ((params: {
@@ -4431,6 +4558,7 @@ export default function App() {
         }}
         onLogAction={(category, text) => addLog(category === 'social' ? 'lifestyle' : (category as any), text)}
         onShowToast={showToast}
+        onShowNepaPopup={showNepaPopup}
         triggerSound={(t: any) => triggerSound(t === 'success' ? 'coin' : t)}
         streetProgression={streetProgression}
         sharedStreetEvent={sharedStreetEvent}
@@ -4508,26 +4636,41 @@ export default function App() {
         </div>
       )}
 
-      {/* NEPA POWER OUTAGE SMALL BOX POPUP (Lasts 5.5s) */}
+      {/* NEPA POWER & BACKUP ALERT POPUP (Lasts 5.5s on transition) */}
       {nepaPopup && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[100] max-w-sm w-[90%] sm:w-auto shadow-2xl pointer-events-none animate-in fade-in zoom-in-95 duration-200">
-          <div className="bg-zinc-950/95 border-2 border-amber-500 rounded-2xl px-5 py-3 text-center shadow-[0_0_25px_rgba(245,158,11,0.5)] backdrop-blur-md">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[92%] sm:w-auto shadow-2xl pointer-events-none animate-in fade-in zoom-in-95 duration-200">
+          <div
+            className={`bg-zinc-950/95 border-2 rounded-2xl px-5 py-3 text-center backdrop-blur-md ${
+              nepaPopup.variant === 'restored'
+                ? 'border-emerald-500 shadow-[0_0_25px_rgba(16,185,129,0.45)]'
+                : nepaPopup.variant === 'outage' && !nepaPopup.hasSolar
+                  ? 'border-rose-500 shadow-[0_0_25px_rgba(244,63,94,0.45)]'
+                  : 'border-amber-500 shadow-[0_0_25px_rgba(245,158,11,0.45)]'
+            }`}
+          >
             <div className="flex items-center justify-center gap-2">
-              <span className="text-xl">⚡</span>
-              <span className="text-sm font-black text-amber-400 tracking-wide uppercase">
+              <span className="text-lg">
+                {nepaPopup.variant === 'restored' ? '⚡' : nepaPopup.hasSolar ? '🔋' : '⚠️'}
+              </span>
+              <span
+                className={`text-sm font-black tracking-wide uppercase ${
+                  nepaPopup.variant === 'restored'
+                    ? 'text-emerald-300'
+                    : nepaPopup.variant === 'outage' && !nepaPopup.hasSolar
+                      ? 'text-rose-300'
+                      : 'text-amber-300'
+                }`}
+              >
                 {nepaPopup.message}
               </span>
             </div>
-            {nepaPopup.hasSolar ? (
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/60 text-emerald-300 font-bold text-xs mt-2">
-                <span>☀️</span>
-                <span className="capitalize">{nepaPopup.subMessage}</span>
-              </div>
-            ) : (
-              <p className="text-[11px] text-zinc-400 font-medium mt-1">
-                Total blackout offline!
-              </p>
-            )}
+            <p
+              className={`text-xs font-semibold mt-1.5 ${
+                nepaPopup.hasSolar ? 'text-emerald-300' : 'text-zinc-300'
+              }`}
+            >
+              {nepaPopup.subMessage || (nepaPopup.hasSolar ? 'Backup power active.' : 'Total blackout offline — start backup in Phone → Electricity.')}
+            </p>
           </div>
         </div>
       )}

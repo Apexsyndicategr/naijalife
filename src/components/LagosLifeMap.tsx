@@ -132,6 +132,15 @@ import {
   fetchWorldSchoolsFromFirestore,
   mergeRealWorldEntities,
 } from '../services/worldEntitiesService';
+import { StatePowerCondition } from '../types/game';
+import {
+  fetchNationalElectricityGrid,
+  mergeElectricityResponseIntoProfile,
+  syncElectricityState,
+} from '../services/electricityService';
+import { resolveZoneForProperty, WeatherLightSnapshot } from '../utils/electricitySimulation';
+import { normalizePowerStateId } from '../data/electricityCatalog';
+import { normalizeStateId, statesMatch, resolveClearResidentialCoords } from '../utils/stateUtils';
 
 function hasCanadaTravelClearance(profile?: UserProfile | null): boolean {
   if (!profile) return false;
@@ -198,7 +207,13 @@ export interface LagosLifeMapProps {
   onUpdateStats?: (effects: { energy?: number; hunger?: number; thirst?: number; health?: number; happiness?: number }) => void;
   onLogAction?: (category: 'finance' | 'career' | 'lifestyle' | 'social', text: string) => void;
   onShowToast?: (message: string) => void;
-  triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success') => void;
+  onShowNepaPopup?: (popup: {
+    message: string;
+    subMessage: string;
+    hasSolar: boolean;
+    variant?: 'outage' | 'restored' | 'backup' | 'bill';
+  }) => void;
+  triggerSound?: (type: 'coin' | 'stamp' | 'alert' | 'success' | 'generator') => void;
   onUpdateUserProfile?: (updatedProfile: UserProfile) => void;
   onCurrencyExchange?: (params: {
     direction: 'ngn_to_cad' | 'cad_to_ngn';
@@ -251,6 +266,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   onUpdateStats,
   onLogAction,
   onShowToast = () => {},
+  onShowNepaPopup,
   triggerSound,
   onUpdateUserProfile,
   onCurrencyExchange,
@@ -565,30 +581,44 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     return { label: 'Struggling', emoji: '😫' };
   }, [energy, hunger, happiness, health]);
 
-  // Handle Home Button Click -> Smoothly glide 3D aerial camera directly over player's house
+  // Handle Home Button Click -> Smoothly glide 3D aerial camera directly over player's house in the displayed state
   const handleGoToMyHouse = () => {
-    if (previewState) {
-      onShowToast(`You are currently previewing ${previewState.name}. Travel back to your home state to view your house!`);
+    const displayedName = previewState ? previewState.name : currentState.name;
+
+    if (activeHomeLocations.length > 0) {
+      const targetHome =
+        activeHomeLocations.find((h) => activeHome && h.id === activeHome.id) || activeHomeLocations[0];
+      map3dRef.current?.flyToPercent(targetHome.x, targetHome.y, 70);
+      setHighlightedLocationId(targetHome.id);
+      triggerSound?.('stamp');
+      onShowToast(
+        previewState
+          ? `📍 Centered on your ${displayedName} residence (${targetHome.name}). Travel here to enter!`
+          : `📍 Centered on ${targetHome.name}! Click your house to enter.`
+      );
       return;
     }
 
-    let xPct = 50;
-    let yPct = 72;
-    let houseId = 'player_home';
-
-    if (activeHome) {
-      xPct = activeHome.x || 54;
-      yPct = activeHome.y || 76;
-      houseId = activeHome.id;
+    const otherStates = Array.from(
+      new Set(
+        (ownedProperties || [])
+          .map((p) => {
+            const nid = normalizeStateId(p.stateId);
+            if (nid === 'canada') return 'Canada';
+            if (nid === 'fct') return 'Abuja';
+            return NIGERIA_36_STATES_ALPHABETICAL.find((s) => s.id === nid)?.name || p.stateId;
+          })
+          .filter(Boolean)
+      )
+    );
+    triggerSound?.('alert');
+    if (otherStates.length > 0) {
+      onShowToast(
+        `No house in ${displayedName} yet. Your houses are in: ${otherStates.join(', ')}. Open Phone → Houses to buy one here!`
+      );
     } else {
-      xPct = userProfile?.socialClass === 'nepo' ? 74 : userProfile?.socialClass === 'mapo' ? 52 : 36;
-      yPct = userProfile?.socialClass === 'nepo' ? 32 : userProfile?.socialClass === 'mapo' ? 48 : 70;
+      onShowToast(`No residence in ${displayedName} yet. Open Phone → Houses to rent or buy!`);
     }
-
-    map3dRef.current?.flyToPercent(xPct, yPct, 74);
-    setHighlightedLocationId(houseId);
-    triggerSound?.('stamp');
-    onShowToast("📍 Centered on your residence! Click your house to enter.");
   };
 
   // State selection logic: opens the travel booking modal showing current state, destination and real prices
@@ -883,11 +913,113 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   }, [activeStateId, playerSchools, playerDealerships, playerAirports, playerAircraft]);
   const stateLandmarks = useMemo(() => getStateLandmarks(activeStateId), [activeStateId]);
 
-  // Locations filtered by category and search
+  // Complete 36 States + FCT + Canada Neighbourhood Electricity Grid & Transition Engine
+  const [detailedGrid, setDetailedGrid] = useState<Record<string, StatePowerCondition>>({});
+  const [nepaLightOn, setNepaLightOn] = useState<boolean>(() => {
+    if (activeStateId === 'canada') return true;
+    try {
+      const raw = localStorage.getItem('naija_life_nepa_grid');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const normKey = normalizePowerStateId(activeStateId || 'lagos');
+        const st = parsed[normKey] || parsed[activeStateId];
+        if (st && typeof st.lightOn === 'boolean') return st.lightOn;
+      }
+    } catch {}
+    return true;
+  });
+
+  // Compute Player Residences placed on the active state's 3D map
+  const activeHomeLocations = useMemo<HomePOIEntry[]>(() => {
+    const displayedId = normalizeStateId(previewState ? previewState.id : currentState.id);
+    const defaultSpawnNorm = normalizeStateId(userProfile?.spawnStateId || currentState.id) || 'lagos';
+    const propMatchesDisplayed = (p: PropertyAsset) => {
+      const pState = normalizeStateId(p.stateId) || defaultSpawnNorm;
+      return statesMatch(pState, displayedId);
+    };
+
+    const stateProperties = [...(ownedProperties || [])].filter(propMatchesDisplayed);
+
+    if (activeHome && propMatchesDisplayed(activeHome)) {
+      if (!stateProperties.some((p) => p.id === activeHome.id)) {
+        stateProperties.push(activeHome);
+      }
+    }
+
+    const occupiedPoints: { x: number; y: number }[] = activeStateLocations.map((l) => ({ x: l.x, y: l.y }));
+
+    if (
+      stateProperties.length === 0 &&
+      !previewState &&
+      (ownedProperties || []).length === 0 &&
+      statesMatch(defaultSpawnNorm, displayedId)
+    ) {
+      const rawX = userProfile?.socialClass === 'nepo' ? 74 : userProfile?.socialClass === 'mapo' ? 52 : 36;
+      const rawY = userProfile?.socialClass === 'nepo' ? 32 : userProfile?.socialClass === 'mapo' ? 48 : 70;
+      const clearCoords = resolveClearResidentialCoords(rawX, rawY, occupiedPoints, 'player_home');
+      const pState = userProfile?.electricityState?.propertiesById?.['player_home'];
+      return [
+        {
+          id: 'player_home',
+          name: `${userProfile?.firstName || 'Citizen'}'s Residence`,
+          type: 'home',
+          tagLabel: 'MY RESIDENCE',
+          x: clearCoords.x,
+          y: clearCoords.y,
+          desc: 'Personal private residence',
+          floorsCount: userProfile?.socialClass === 'nepo' ? 3 : 1,
+          isPrimaryHome: true,
+          hasSolar: Boolean(pState?.solar),
+          hasGenerator: Boolean(pState?.generator),
+          isGeneratorRunning: Boolean(pState?.generator?.isRunning),
+          hasEffectivePower: displayedId === 'canada' ? true : pState ? pState.activeSource !== 'NONE' : nepaLightOn,
+        },
+      ];
+    }
+
+    return stateProperties.map((prop) => {
+      const isPrimary = !activeHome || activeHome?.id === prop.id;
+      const pState = userProfile?.electricityState?.propertiesById?.[prop.id];
+      const clearCoords = resolveClearResidentialCoords(prop.x, prop.y, occupiedPoints, prop.id);
+      occupiedPoints.push(clearCoords);
+      return {
+        id: prop.id,
+        name: prop.title,
+        type: 'home',
+        tagLabel: isPrimary ? 'MY HOUSE (PRIMARY)' : 'MY HOUSE',
+        x: clearCoords.x,
+        y: clearCoords.y,
+        desc: prop.desc || `${prop.neighborhood} · Personal residence`,
+        floorsCount: prop.floorsCount || (prop.type === 'mansion' || prop.type === 'villa' ? 3 : prop.type === 'duplex' ? 2 : 1),
+        isPrimaryHome: isPrimary,
+        propertyRef: prop,
+        hasSolar: Boolean(pState?.solar),
+        hasGenerator: Boolean(pState?.generator),
+        isGeneratorRunning: Boolean(pState?.generator?.isRunning),
+        hasEffectivePower: displayedId === 'canada' ? true : pState ? pState.activeSource !== 'NONE' : nepaLightOn,
+      };
+    });
+  }, [
+    ownedProperties,
+    activeHome,
+    activeStateLocations,
+    currentState.id,
+    previewState,
+    userProfile?.spawnStateId,
+    userProfile?.socialClass,
+    userProfile?.firstName,
+    userProfile?.electricityState?.propertiesById,
+    nepaLightOn,
+  ]);
+
+  // Locations filtered by category and search (including active player houses in this state)
   const filteredLocations = useMemo(() => {
-    return activeStateLocations.filter((loc) => {
+    const combined: LocationPOI[] = [...activeHomeLocations, ...activeStateLocations];
+    return combined.filter((loc) => {
       let matchCat = true;
-      if (locationsCategoryFilter === 'Markets') {
+      if (locationsCategoryFilter === 'My Houses') {
+        matchCat = loc.type === 'home';
+      } else if (locationsCategoryFilter === 'Markets') {
         matchCat = loc.type === 'market' || loc.type === 'mall' || loc.type === 'supermarket';
       } else if (locationsCategoryFilter === 'Schools') {
         matchCat = loc.type === 'school' || loc.type === 'university';
@@ -915,59 +1047,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
 
       return matchCat && matchSearch;
     });
-  }, [activeStateLocations, locationsCategoryFilter, locationsSearchQuery]);
-
-  // Compute Player Residences placed on the active state's 3D map
-  const activeHomeLocations = useMemo<HomePOIEntry[]>(() => {
-    const displayedId = (previewState ? previewState.id : currentState.id).toLowerCase();
-    const stateProperties = [...(ownedProperties || [])].filter(
-      (p) => !p.stateId || p.stateId.toLowerCase() === displayedId
-    );
-
-    if (activeHome && (!activeHome.stateId || activeHome.stateId.toLowerCase() === displayedId)) {
-      if (!stateProperties.some((p) => p.id === activeHome.id)) {
-        stateProperties.push(activeHome);
-      }
-    }
-
-    if (
-      stateProperties.length === 0 &&
-      !previewState &&
-      (!userProfile?.spawnStateId || userProfile.spawnStateId.toLowerCase() === currentState.id.toLowerCase())
-    ) {
-      const defX = userProfile?.socialClass === 'nepo' ? 74 : userProfile?.socialClass === 'mapo' ? 52 : 36;
-      const defY = userProfile?.socialClass === 'nepo' ? 32 : userProfile?.socialClass === 'mapo' ? 48 : 70;
-      return [
-        {
-          id: 'player_home',
-          name: `${userProfile?.firstName || 'Citizen'}'s Residence`,
-          type: 'home',
-          tagLabel: 'MY RESIDENCE',
-          x: defX,
-          y: defY,
-          desc: 'Personal private residence',
-          floorsCount: userProfile?.socialClass === 'nepo' ? 3 : 1,
-          isPrimaryHome: true,
-        },
-      ];
-    }
-
-    return stateProperties.map((prop) => {
-      const isPrimary = !activeHome || activeHome?.id === prop.id;
-      return {
-        id: prop.id,
-        name: prop.title,
-        type: 'home',
-        tagLabel: isPrimary ? 'PRIMARY HOME' : 'RESIDENCE',
-        x: prop.x || 54,
-        y: prop.y || 76,
-        desc: prop.desc || 'Personal residence',
-        floorsCount: prop.floorsCount || 2,
-        isPrimaryHome: isPrimary,
-        propertyRef: prop,
-      };
-    });
-  }, [ownedProperties, activeHome, currentState.id, previewState, userProfile?.spawnStateId, userProfile?.socialClass, userProfile?.firstName]);
+  }, [activeHomeLocations, activeStateLocations, locationsCategoryFilter, locationsSearchQuery]);
 
   // Jump to location with smooth 3D aerial glide and close dropdown automatically
   const handleFlyToLocation = (loc: LocationPOI) => {
@@ -978,84 +1058,239 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
     onShowToast(`📍 Moved camera to ${loc.name}!`);
   };
 
-  // Realistic NEPA Power Grid State (Abuja ~92% light ON, Lagos ~68%, varying across Nigeria; completely hidden & 100% in Canada)
-  const getStateNepaProb = (stId: string): number => {
-    const s = stId.toLowerCase().trim();
-    if (s === 'fct' || s === 'fct_abuja' || s === 'abuja') return 0.92; // Abuja: takes light but barely
-    if (s === 'lagos') return 0.68;
-    if (s === 'rivers') return 0.70;
-    if (['edo', 'delta', 'enugu', 'anambra', 'ogun', 'oyo', 'kano', 'kaduna'].includes(s)) return 0.60;
-    return 0.48;
+  const elecRefs = useRef({
+    userProfile,
+    ownedProperties,
+    activeHome,
+    liveWeather,
+    activeStateId,
+    onUpdateUserProfile,
+    onShowToast,
+    onShowNepaPopup,
+    onLogAction,
+    triggerSound,
+  });
+  elecRefs.current = {
+    userProfile,
+    ownedProperties,
+    activeHome,
+    liveWeather,
+    activeStateId,
+    onUpdateUserProfile,
+    onShowToast,
+    onShowNepaPopup,
+    onLogAction,
+    triggerSound,
+  };
+  const elecSyncInFlightRef = useRef<boolean>(false);
+  const seenElecAlertIdsRef = useRef<Set<string>>(new Set());
+
+  // Seed seen alerts on initial load so returning players aren't re-notified for old history
+  useEffect(() => {
+    const existing = userProfile?.electricityState?.recentAlerts || [];
+    for (const al of existing) {
+      seenElecAlertIdsRef.current.add(al.id);
+    }
+  }, [userProfile?.uid]);
+
+  // Resolve exact neighbourhood feeder status for active residence or active state
+  const resolveZoneLightFromGrid = (gridMap: Record<string, StatePowerCondition>, stId: string): boolean => {
+    const normKey = normalizePowerStateId(stId);
+    if (normKey === 'canada') return true;
+    const stPower = gridMap[normKey];
+    if (!stPower) return true;
+    const { activeHome: curHome, ownedProperties: curProps, userProfile: curProf } = elecRefs.current;
+    const stateProp =
+      (curHome && normalizePowerStateId(curHome.stateId || curProf?.spawnStateId || 'lagos') === normKey ? curHome : null) ||
+      curProps.find((p) => normalizePowerStateId(p.stateId || curProf?.spawnStateId || 'lagos') === normKey) ||
+      null;
+    const pState = stateProp
+      ? curProf?.electricityState?.propertiesById?.[stateProp.id]
+      : curProf?.electricityState?.propertiesById?.['player_home'];
+    const { stateCondition, zone } = resolveZoneForProperty(gridMap, normKey, pState?.zoneId || stateProp?.title || '');
+    return zone ? zone.lightOn : stateCondition.lightOn;
   };
 
-  const [nepaLightOn, setNepaLightOn] = useState<boolean>(() => {
-    if (activeStateId === 'canada') return true;
-    try {
-      const raw = localStorage.getItem('naija_life_nepa_grid');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const normKey = (activeStateId || 'lagos').toLowerCase().replace(/\s+/g, '_');
-        const targetKey = (normKey === 'fct_abuja' || normKey === 'fct') ? 'fct' : normKey;
-        const st = parsed[targetKey] || parsed['fct_abuja'] || parsed[normKey];
-        if (st && typeof st.lightOn === 'boolean') return st.lightOn;
-      }
-    } catch {}
-    return false;
-  });
-
   useEffect(() => {
-    if (activeStateId === 'canada') {
-      setNepaLightOn(true);
-      return;
-    }
+    let active = true;
 
-    const normKey = (activeStateId || 'lagos').toLowerCase().replace(/\s+/g, '_');
-    const targetKey = (normKey === 'fct_abuja' || normKey === 'fct') ? 'fct' : normKey;
-
-    const resolveStateLight = (gridObj: any): boolean | null => {
-      if (!gridObj) return null;
-      const stateData = gridObj[targetKey] || (targetKey === 'fct' ? gridObj['fct_abuja'] : null) || gridObj[normKey];
-      if (stateData && typeof stateData.lightOn === 'boolean') {
-        return stateData.lightOn;
-      }
-      return null;
-    };
-
-    const fetchNepaStatus = async () => {
+    const runGridAndPropertySync = async (syncUser = true) => {
+      const refs = elecRefs.current;
       try {
-        const res = await safeFetchApiJson<{ grid?: any }>('/api/nepa/grid');
-        if (res.ok && res.data?.grid) {
-          const lightStatus = resolveStateLight(res.data.grid);
-          if (lightStatus !== null) {
-            setNepaLightOn(lightStatus);
+        // Fast grid refresh
+        const gridRes = await fetchNationalElectricityGrid();
+        if (!active) return;
+        if (gridRes.detailedGrid && Object.keys(gridRes.detailedGrid).length > 0) {
+          setDetailedGrid(gridRes.detailedGrid);
+          setNepaLightOn(resolveZoneLightFromGrid(gridRes.detailedGrid, refs.activeStateId));
+        }
+
+        // Synchronize owned properties (or virtual primary residence), backup consumption & Sunday billing
+        if (!syncUser || elecSyncInFlightRef.current || !refs.userProfile?.uid) return;
+        elecSyncInFlightRef.current = true;
+        try {
+          const propsToSync: PropertyAsset[] =
+            refs.ownedProperties && refs.ownedProperties.length > 0
+              ? refs.ownedProperties
+              : [
+                  {
+                    id: 'player_home',
+                    title: `${refs.userProfile.firstName || 'Citizen'}'s Residence`,
+                    type: 'flat',
+                    stateId: refs.userProfile.spawnStateId || refs.activeStateId || 'lagos',
+                    neighborhood: refs.activeHome?.neighborhood || 'Central District',
+                    annualRent: 0,
+                    buyPrice: 0,
+                    icon: '🏠',
+                    desc: 'Primary residence',
+                    roomsCount: 2,
+                    floorsCount: 1,
+                    isRented: true,
+                    x: 54,
+                    y: 76,
+                  },
+                ];
+
+          const weatherSnap: Record<string, WeatherLightSnapshot> = {};
+          if (refs.liveWeather) {
+            weatherSnap[normalizePowerStateId(refs.activeStateId)] = {
+              isDay: refs.liveWeather.isDay,
+              cloudCoverPct: refs.liveWeather.cloudCoverPct,
+              weatherCode: refs.liveWeather.weatherCode,
+              weatherType: refs.liveWeather.weatherType,
+            };
           }
+
+          const syncRes = await syncElectricityState({
+            userProfile: refs.userProfile,
+            ownedProperties: propsToSync,
+            weatherByState: weatherSnap,
+          });
+          if (!active || !syncRes.success) return;
+
+          if (syncRes.grid) {
+            setDetailedGrid(syncRes.grid);
+            setNepaLightOn(resolveZoneLightFromGrid(syncRes.grid, refs.activeStateId));
+          }
+
+          if (syncRes.userState && refs.onUpdateUserProfile) {
+            const latest = elecRefs.current.userProfile;
+            const prevState = latest.electricityState;
+            const prevDigest = JSON.stringify({
+              props: prevState?.propertiesById || {},
+              bills: (prevState?.bills || []).map((b) => `${b.id}:${b.status}`),
+              ngn: latest.ngnKobo,
+              cad: latest.cadCents,
+            });
+            const nextProf = mergeElectricityResponseIntoProfile(latest, syncRes);
+            const nextDigest = JSON.stringify({
+              props: nextProf.electricityState?.propertiesById || {},
+              bills: (nextProf.electricityState?.bills || []).map((b) => `${b.id}:${b.status}`),
+              ngn: nextProf.ngnKobo,
+              cad: nextProf.cadCents,
+            });
+            if (prevDigest !== nextDigest) {
+              refs.onUpdateUserProfile(nextProf);
+            }
+          }
+
+          // Emit transition-only notifications (never Nigerian NEPA popups in Canada)
+          const isCurrentlyInCanada = normalizePowerStateId(refs.activeStateId) === 'canada';
+          for (const al of syncRes.alerts || []) {
+            if (seenElecAlertIdsRef.current.has(al.id)) continue;
+            seenElecAlertIdsRef.current.add(al.id);
+
+            if (isCurrentlyInCanada && al.country !== 'canada') continue;
+
+            if (al.kind === 'nepa_off' || al.kind === 'unstable') {
+              refs.onShowNepaPopup?.({
+                message: al.title || 'NEPA electricity has gone off.',
+                subMessage: al.message,
+                hasSolar: al.hasBackup,
+                variant: 'outage',
+              });
+              refs.triggerSound?.(al.hasBackup ? 'stamp' : 'alert');
+              refs.onLogAction?.('lifestyle', al.message);
+            } else if (al.kind === 'nepa_on') {
+              refs.onShowNepaPopup?.({
+                message: al.title || 'Up NEPA! Electricity has been restored.',
+                subMessage: al.message,
+                hasSolar: true,
+                variant: 'restored',
+              });
+              refs.triggerSound?.('success');
+              refs.onLogAction?.('lifestyle', al.message);
+            } else if (al.kind === 'generator_auto_start') {
+              refs.onShowNepaPopup?.({
+                message: 'Generator Running Outdoors',
+                subMessage: al.message,
+                hasSolar: true,
+                variant: 'backup',
+              });
+              refs.triggerSound?.('generator');
+            } else if (al.kind === 'solar_takeover' || al.kind === 'inverter_takeover') {
+              refs.onShowNepaPopup?.({
+                message: al.title,
+                subMessage: al.message,
+                hasSolar: true,
+                variant: 'backup',
+              });
+              refs.triggerSound?.('stamp');
+            } else if (al.kind === 'fuel_empty' || al.kind === 'battery_depleted' || al.kind === 'disconnected') {
+              refs.onShowNepaPopup?.({
+                message: al.title,
+                subMessage: al.message,
+                hasSolar: false,
+                variant: 'outage',
+              });
+              refs.triggerSound?.('alert');
+              refs.onShowToast(al.message);
+              refs.onLogAction?.('lifestyle', al.message);
+            } else if (al.kind === 'bill_paid') {
+              refs.onShowToast(`⚡ ${al.message}`);
+              refs.triggerSound?.('coin');
+              refs.onLogAction?.('finance', al.message);
+            } else if (al.kind === 'bill_unpaid' || al.kind === 'reconnected' || al.kind === 'fuel_low' || al.kind === 'battery_low') {
+              refs.onShowToast(`⚡ ${al.message}`);
+              if (al.kind === 'reconnected') refs.triggerSound?.('success');
+              else if (al.kind === 'bill_unpaid') refs.triggerSound?.('alert');
+              refs.onLogAction?.('finance', al.message);
+            }
+          }
+        } finally {
+          elecSyncInFlightRef.current = false;
         }
       } catch {}
     };
 
-    fetchNepaStatus();
-    // Fast 2s polling so the live dynamic cycle and owner phone overrides correspond seamlessly
-    const interval = setInterval(fetchNepaStatus, 2000);
+    void runGridAndPropertySync(true);
+    const interval = setInterval(() => void runGridAndPropertySync(true), 10000);
 
-    // Real-time broadcast channel coordination between phone control room and map
     let bc: BroadcastChannel | null = null;
     try {
       bc = new BroadcastChannel('naija_life_nepa');
       bc.onmessage = (evt) => {
-        if (evt.data?.grid) {
-          const lightStatus = resolveStateLight(evt.data.grid);
-          if (lightStatus !== null) {
-            setNepaLightOn(lightStatus);
+        if (evt.data?.detailedGrid) {
+          setDetailedGrid(evt.data.detailedGrid);
+          setNepaLightOn(resolveZoneLightFromGrid(evt.data.detailedGrid, elecRefs.current.activeStateId));
+          void runGridAndPropertySync(true);
+        } else if (evt.data?.grid) {
+          const normKey = normalizePowerStateId(elecRefs.current.activeStateId);
+          const stData = evt.data.grid[normKey] || evt.data.grid[elecRefs.current.activeStateId];
+          if (stData && typeof stData.lightOn === 'boolean') {
+            setNepaLightOn(normKey === 'canada' ? true : stData.lightOn);
           }
+          void runGridAndPropertySync(true);
         }
       };
     } catch {}
 
     return () => {
+      active = false;
       clearInterval(interval);
       try { bc?.close(); } catch {}
     };
-  }, [activeStateId]);
+  }, [activeStateId, ownedProperties.length, activeHome?.id]);
 
   // Location, weather, and time-of-day aware Random Street Encounters spawner
   useEffect(() => {
@@ -1183,20 +1418,45 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
         {/* ROW 2: NEPA (NIGERIA ONLY), STATE SELECTOR, LOCATIONS DIRECTORY & DYNAMIC LIVE TRAFFIC STATUS */}
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 max-w-[98vw]">
           {/* NEPA Status Indicator: Disappears in Canada as requested! Realistic for Nigerian states */}
-          {activeStateId !== 'canada' && (
-            <div
-              className={`border rounded-full px-2 sm:px-2.5 py-0.5 sm:py-1 flex items-center gap-1.5 shadow-xl backdrop-blur-md text-[9px] sm:text-[11px] font-black uppercase font-mono transition-colors shrink-0 ${
-                nepaLightOn
-                  ? 'bg-emerald-950/90 border-emerald-500/70 text-emerald-300'
-                  : 'bg-rose-950/90 border-rose-500/70 text-rose-300 animate-pulse'
-              }`}
-              title={`NEPA Power Grid Status in ${displayedStateName}: ${nepaLightOn ? 'Light is ON (Grid Active)' : 'No Light (NEPA Outage)'}`}
-            >
-              <Zap className={`w-3 h-3 ${nepaLightOn ? 'text-emerald-400' : 'text-rose-400'}`} />
-              <span>NEPA: {nepaLightOn ? 'ON' : 'OFF'}</span>
-              <span className={`w-1.5 h-1.5 rounded-full ${nepaLightOn ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]' : 'bg-rose-500 shadow-[0_0_8px_#ef4444]'}`} />
-            </div>
-          )}
+          {activeStateId !== 'canada' && (() => {
+            const pMap = userProfile?.electricityState?.propertiesById || {};
+            const activePropPower =
+              (activeHome?.id ? pMap[activeHome.id] : null) ||
+              Object.values(pMap).find((p) => normalizePowerStateId(p.stateId) === normalizePowerStateId(activeStateId)) ||
+              pMap['player_home'];
+            const backupTag =
+              activePropPower?.activeSource === 'SOLAR'
+                ? 'SOLAR'
+                : activePropPower?.activeSource === 'INVERTER'
+                  ? 'INV'
+                  : activePropPower?.activeSource === 'GENERATOR'
+                    ? 'GEN'
+                    : null;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  setPhoneInitialApp('electricity');
+                  setIsPhoneOpen(true);
+                }}
+                className={`border rounded-full px-2 sm:px-2.5 py-0.5 sm:py-1 flex items-center gap-1.5 shadow-xl backdrop-blur-md text-[9px] sm:text-[11px] font-black uppercase font-mono transition-colors shrink-0 cursor-pointer hover:brightness-110 ${
+                  nepaLightOn
+                    ? 'bg-emerald-950/90 border-emerald-500/70 text-emerald-300'
+                    : backupTag
+                      ? 'bg-amber-950/90 border-amber-500/70 text-amber-300'
+                      : 'bg-rose-950/90 border-rose-500/70 text-rose-300 animate-pulse'
+                }`}
+                title={`Click to open Electricity & NEPA Utility App (${displayedStateName}: ${nepaLightOn ? 'Light ON' : 'NEPA Outage'})`}
+              >
+                <Zap className={`w-3 h-3 ${nepaLightOn ? 'text-emerald-400' : backupTag ? 'text-amber-400' : 'text-rose-400'}`} />
+                <span>NEPA: {nepaLightOn ? 'ON' : 'OFF'}</span>
+                {backupTag && !nepaLightOn && (
+                  <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-200 text-[8px]">{backupTag}</span>
+                )}
+                <span className={`w-1.5 h-1.5 rounded-full ${nepaLightOn ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]' : backupTag ? 'bg-amber-400' : 'bg-rose-500 shadow-[0_0_8px_#ef4444]'}`} />
+              </button>
+            );
+          })()}
 
           <div className="bg-[#101b14]/90 border border-zinc-700/70 rounded-full px-2 sm:px-3 py-0.5 sm:py-1 flex items-center gap-1.5 sm:gap-2 shadow-xl backdrop-blur-md text-[10px] sm:text-xs">
             {/* State Dropdown Trigger */}
@@ -1407,6 +1667,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           <div className="flex gap-1.5 overflow-x-auto pb-2 scrollbar-none mb-2">
             {[
               { id: 'All', label: 'All', icon: '📍' },
+              { id: 'My Houses', label: `My Houses (${activeHomeLocations.length})`, icon: '🏡' },
               { id: 'Markets', label: 'Markets & Malls', icon: '🛒' },
               { id: 'Schools', label: 'Schools & Unis', icon: '🎓' },
               { id: 'Hospitals', label: 'Hospitals', icon: '🏥' },
@@ -2564,6 +2825,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           userProfile={userProfile}
           activeHome={activeHome}
           currentStateId={currentState.id}
+          nepaLightOn={nepaLightOn}
           onExit={() => setActiveInteriorLocation(null)}
           onUpdateStats={onUpdateStats || (() => {})}
           onUpdateMoney={onUpdateMoney}
@@ -2619,6 +2881,7 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                 lightsOn: true,
                 placedFurniture: [],
               };
+              const isOutdoorGenerator = item.id === 'comf_generator_mikano';
               const autoPlaced: import('../types/game').PlacedFurnitureItem = {
                 instanceId: `pf_${Date.now()}_${item.id}`,
                 furnitureId: item.id,
@@ -2644,19 +2907,25 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
                 bankNaira: nextMajor,
                 receipts: [purchaseReceipt, ...(Array.isArray(userProfile.receipts) ? userProfile.receipts : [])].slice(0, 500),
                 furnitureBought: Array.from(new Set([...(userProfile.furnitureBought || []), item.id])),
-                houseLayouts: {
-                  ...(userProfile.houseLayouts || {}),
-                  [homeKey]: {
-                    ...existingLayout,
-                    placedFurniture: [...existingLayout.placedFurniture, autoPlaced],
-                  },
-                },
+                houseLayouts: isOutdoorGenerator
+                  ? userProfile.houseLayouts
+                  : {
+                      ...(userProfile.houseLayouts || {}),
+                      [homeKey]: {
+                        ...existingLayout,
+                        placedFurniture: [...existingLayout.placedFurniture, autoPlaced],
+                      },
+                    },
               };
               onUpdateUserProfile?.(updatedProfile);
             } else if (onUpdateMoney) {
               onUpdateMoney(-item.priceNGN);
             }
-            onShowToast(`🎉 Purchased and placed ${item.name} inside your house!`);
+            onShowToast(
+              item.id === 'comf_generator_mikano'
+                ? `⚡ Generators run outdoors in your compound — manage & refuel backup generators in Phone → Electricity!`
+                : `🎉 Purchased and placed ${item.name} inside your house!`
+            );
             triggerSound?.('success');
           }}
           triggerSound={triggerSound}
@@ -2698,6 +2967,17 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
         onTriggerCloudSync={onTriggerCloudSync}
         onOwnerResetAllProgress={onOwnerResetAllProgress}
         triggerSound={triggerSound}
+        detailedGrid={detailedGrid}
+        liveWeather={
+          liveWeather
+            ? ({
+                isDay: liveWeather.isDay,
+                cloudCoverPct: liveWeather.cloudCoverPct,
+                weatherCode: liveWeather.weatherCode,
+                weatherType: liveWeather.weatherType,
+              } as WeatherLightSnapshot)
+            : undefined
+        }
         currentStateId={currentState.id}
         currentLocationLabel={(() => {
           const spot =

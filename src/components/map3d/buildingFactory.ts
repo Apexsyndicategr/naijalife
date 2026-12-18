@@ -279,7 +279,16 @@ export class CityBuildingBuilder {
 
   public buildLandmarkPOI(
     loc: LocationPOI,
-    options?: { isHome?: boolean; isCnTower?: boolean; stateId?: string; reduceShadows?: boolean }
+    options?: {
+      isHome?: boolean;
+      isCnTower?: boolean;
+      stateId?: string;
+      reduceShadows?: boolean;
+      hasSolar?: boolean;
+      hasGenerator?: boolean;
+      isGeneratorRunning?: boolean;
+      hasEffectivePower?: boolean;
+    }
   ): BuiltPOIEntry {
     const group = new THREE.Group();
     const idProf: BuildingIdentityProfile = resolveBuildingIdentity(loc, {
@@ -296,6 +305,13 @@ export class CityBuildingBuilder {
     const accentMat = this.getTintMat(idProf.accentHex, 0.4, 0.25);
     const trimMat = this.getTintMat(idProf.trimHex, 0.5, 0.1);
     const glassMat = this.mats.glassTower;
+    const homeWindowMat = options?.isHome
+      ? options.hasEffectivePower === false
+        ? this.mats.slateRoof
+        : options.hasSolar || options.isGeneratorRunning
+          ? this.mats.generatorWindow
+          : this.mats.residentialWindow
+      : glassMat;
 
     // Concrete sidewalk pad beneath every plot
     this.addPart(group, this.unitBox, this.mats.sidewalk, 11.6, 0.28, 9.6, 0, 0.14, 0, false, true);
@@ -322,7 +338,7 @@ export class CityBuildingBuilder {
       // Porch overhang & wooden front door
       this.addPart(archGroup, this.unitBox, trimMat, 2.4, 0.25, 1.4, -0.4, 2.3, 2.3, shadows, true);
       this.addPart(archGroup, this.unitBox, this.mats.terracottaRoof, 0.9, 1.7, 0.14, -0.4, 1.15, 1.92, false, false);
-      this.addWindowGrid(archGroup, 6.8, 2.5, 4.8, -0.4, 0.3, -0.5, 3, 1, glassMat);
+      this.addWindowGrid(archGroup, 6.8, 2.5, 4.8, -0.4, 0.3, -0.5, 3, 1, homeWindowMat);
       this.addPart(archGroup, this.unitCone, roofMat, 5.4, 1.9, 4.0, -0.4, 3.7, -0.5, shadows, true, Math.PI / 4);
       this.addTreeProp(archGroup, 3.5, -2.5, 1.1, shadows);
       topHeight = 5.4;
@@ -333,8 +349,8 @@ export class CityBuildingBuilder {
       this.addPart(archGroup, this.unitBox, wallMat, 3.4, h, 4.8, -1.85, h / 2 + 0.3, -0.5, shadows, true);
       this.addPart(archGroup, this.unitBox, wallMat, 3.4, h, 4.8, 1.85, h / 2 + 0.3, -0.5, shadows, true);
       this.addPart(archGroup, this.unitBox, accentMat, 0.4, h + 0.5, 5.1, 0, h / 2 + 0.55, -0.5, shadows, true);
-      this.addWindowGrid(archGroup, 3.4, h, 4.8, -1.85, 0.3, -0.5, 2, 2, glassMat);
-      this.addWindowGrid(archGroup, 3.4, h, 4.8, 1.85, 0.3, -0.5, 2, 2, glassMat);
+      this.addWindowGrid(archGroup, 3.4, h, 4.8, -1.85, 0.3, -0.5, 2, 2, homeWindowMat);
+      this.addWindowGrid(archGroup, 3.4, h, 4.8, 1.85, 0.3, -0.5, 2, 2, homeWindowMat);
       this.addPart(archGroup, this.unitCone, roofMat, 2.9, 1.8, 4.0, -1.85, h + 1.15, -0.5, shadows, true, Math.PI / 4);
       this.addPart(archGroup, this.unitCone, roofMat, 2.9, 1.8, 4.0, 1.85, h + 1.15, -0.5, shadows, true, Math.PI / 4);
       topHeight = h + 2.5;
@@ -348,7 +364,7 @@ export class CityBuildingBuilder {
       this.addPart(archGroup, this.unitCyl, trimMat, 0.15, h * 0.55, 0.15, 1.2, h * 0.275 + 0.3, 2.9, shadows, true);
       // Front Entry Door
       this.addPart(archGroup, this.unitBox, this.mats.terracottaRoof, 0.95, 1.9, 0.15, -0.4, 1.25, 2.12, false, false);
-      this.addWindowGrid(archGroup, 6.2, h, 5.0, -0.4, 0.3, -0.4, 3, 2, glassMat);
+      this.addWindowGrid(archGroup, 6.2, h, 5.0, -0.4, 0.3, -0.4, 3, 2, homeWindowMat);
       // Roof variation
       if (idProf.roofShape === 'flat_parapet') {
         this.addPart(archGroup, this.unitBox, roofMat, 6.6, 0.55, 5.4, -0.4, h + 0.55, -0.4, shadows, true);
@@ -375,7 +391,7 @@ export class CityBuildingBuilder {
       this.addPart(archGroup, this.unitSphere, roofMat, 2.4, 1.8, 2.4, 0, h + 0.3, -1.2, shadows, true);
       // Courtyard Swimming Pool
       this.addPart(archGroup, this.unitBox, this.mats.waterSurface, 3.4, 0.18, 2.2, 0, 0.38, 2.4, false, true);
-      this.addWindowGrid(archGroup, 8.2, h, 4.2, 0, 0.3, -1.2, 4, 2, glassMat);
+      this.addWindowGrid(archGroup, 8.2, h, 4.2, 0, 0.3, -1.2, 4, 2, homeWindowMat);
       this.addTreeProp(archGroup, -4.0, -3.1, 1.1, shadows);
       this.addTreeProp(archGroup, 4.0, -3.1, 1.1, shadows);
       topHeight = h + 3.2;
@@ -386,7 +402,7 @@ export class CityBuildingBuilder {
       for (let b = 1; b <= 3; b++) {
         this.addPart(archGroup, this.unitBox, trimMat, 5.8, 0.25, 1.1, 0, b * (h / 4) + 0.3, 2.65, shadows, true);
       }
-      this.addWindowGrid(archGroup, 7.2, h, 5.2, 0, 0.3, -0.4, 4, 4, glassMat);
+      this.addWindowGrid(archGroup, 7.2, h, 5.2, 0, 0.3, -0.4, 4, 4, homeWindowMat);
       this.addPart(archGroup, this.unitBox, roofMat, 7.5, 0.45, 5.5, 0, h + 0.5, -0.4, shadows, true);
       topHeight = h + 2.0;
     } else if (s === 'hospital') {
@@ -773,6 +789,32 @@ export class CityBuildingBuilder {
       }
       this.addPart(archGroup, this.unitBox, roofMat, 8.0, 0.45, 6.0, 0, h + 0.45, -0.4, shadows, true);
       topHeight = h + 1.6;
+    }
+
+    // Rooftop Solar Photovoltaic Array + Strictly Outdoor Compound Generator for Owned Residences
+    if (options?.isHome) {
+      if (options.hasSolar) {
+        const panelMat = this.getTintMat(0x1e3a8a, 0.22, 0.72);
+        const frameMat = this.mats.bridgeSteel;
+        const solarY = Math.max(3.6, topHeight - 0.65);
+        this.addPart(archGroup, this.unitBox, frameMat, 3.6, 0.12, 2.0, -1.3, solarY - 0.08, -0.5, shadows, false);
+        const panelMesh = this.addPart(archGroup, this.unitBox, panelMat, 3.5, 0.08, 1.9, -1.3, solarY + 0.02, -0.5, shadows, false);
+        panelMesh.rotation.x = 0.22;
+      }
+      if (options.hasGenerator) {
+        // Outdoor generator sits outside the main building footprint in the property compound yard
+        const genCanopyMat = this.getTintMat(options.isGeneratorRunning ? 0xeab308 : 0xca8a04, 0.38, 0.32);
+        const genBaseMat = this.mats.slateRoof;
+        const genX = 4.15;
+        const genZ = 0.75;
+        this.addPart(archGroup, this.unitBox, this.mats.concreteWall, 1.85, 0.16, 1.2, genX, 0.34, genZ, false, true);
+        this.addPart(archGroup, this.unitBox, genBaseMat, 1.65, 0.12, 0.98, genX, 0.48, genZ, shadows, true);
+        this.addPart(archGroup, this.unitBox, genCanopyMat, 1.56, 0.88, 0.9, genX, 0.98, genZ, shadows, true);
+        this.addPart(archGroup, this.unitCyl, this.mats.bridgeSteel, 0.07, 0.42, 0.07, genX + 0.45, 1.62, genZ, shadows, false);
+        const ledMat = options.isGeneratorRunning ? this.mats.emeraldAccent : this.mats.crimsonMetal;
+        const led = this.addPart(archGroup, this.unitSphere, ledMat, 0.16, 0.16, 0.16, genX - 0.42, 1.5, genZ, false, false);
+        if (options.isGeneratorRunning) beaconLightMesh = led;
+      }
     }
 
     // Add parked vehicles for commercial plots

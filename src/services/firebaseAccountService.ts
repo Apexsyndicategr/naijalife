@@ -236,6 +236,7 @@ const ALLOWED_PROFILE_CLOUD_KEYS = new Set([
   'completedCyberMissions',
   'predictionPoints',
   'familyId',
+  'electricityState',
 ]);
 
 /**
@@ -483,6 +484,7 @@ export function hydrateUserProfile(
     completedCyberMissions: Array.isArray(cloudProfile?.completedCyberMissions) ? (cloudProfile.completedCyberMissions as string[]) : [],
     predictionPoints: cloudProfile?.predictionPoints !== undefined ? Number(cloudProfile.predictionPoints) : 0,
     familyId: cloudProfile?.familyId ? String(cloudProfile.familyId) : undefined,
+    electricityState: (cloudProfile?.electricityState as UserProfile['electricityState']) || undefined,
   };
 
   return baseProfile;

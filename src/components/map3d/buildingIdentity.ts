@@ -98,14 +98,15 @@ const ACCENT_PALETTES = [
 function inferStyleFromPOI(loc: LocationPOI, isHome: boolean, seed: number): ArchitecturalStyle {
   const n = (loc.name || '').toLowerCase();
   const t: POIType = loc.type;
+  const propType = (loc as { propertyRef?: { type?: string } }).propertyRef?.type;
 
   if (t === 'home' || isHome) {
-    if (n.includes('mansion') || n.includes('palace') || n.includes('villa')) return 'mansion';
-    if (n.includes('bungalow')) return 'bungalow';
+    if (propType === 'villa' || propType === 'mansion' || n.includes('mansion') || n.includes('palace') || n.includes('villa')) return 'mansion';
+    if (propType === 'self_contain' || n.includes('bungalow')) return 'bungalow';
     if (n.includes('semi')) return 'semi_detached';
     if (n.includes('estate')) return 'estate';
-    if (n.includes('flat') || n.includes('studio') || n.includes('apartment')) return 'apartment';
-    if (n.includes('duplex')) return 'duplex';
+    if (propType === 'flat' || n.includes('flat') || n.includes('studio') || n.includes('apartment')) return 'apartment';
+    if (propType === 'duplex' || n.includes('duplex')) return 'duplex';
     return seed % 2 === 0 ? 'duplex' : 'detached_house';
   }
 

@@ -425,6 +425,7 @@ export function buildInteriorBlueprint(params: {
     const customFurniture: PlacedFurnitureItem[] = params.houseLayout?.placedFurniture || [];
     for (const pf of customFurniture) {
       const fid = pf.furnitureId;
+      if (fid === 'comf_generator_mikano') continue; // Generators are strictly outdoor compound units
       let actionType: InteractivePropSpec['actionType'] = 'sit_sofa';
       let propMeshType: InteractivePropSpec['propMeshType'] = 'sofa';
       let propW = 1.6;
