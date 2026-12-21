@@ -186,8 +186,13 @@ export const FMSquadAndTactics: React.FC<FMSquadAndTacticsProps> = ({
             {mode === 'squad' ? `${club.name} Squad & Matchday XI` : `${club.name} Tactical Board`}
           </h2>
           <div className="text-xs text-slate-400 tabular-nums">
-            {squadPlayers.length} players · XI Attack {tacticalStrength.attack.toFixed(1)} · Midfield {tacticalStrength.midfield.toFixed(1)} · Defense {tacticalStrength.defense.toFixed(1)}
+            {squadPlayers.length} verified players · XI Attack {tacticalStrength.attack.toFixed(1)} · Midfield {tacticalStrength.midfield.toFixed(1)} · Defense {tacticalStrength.defense.toFixed(1)}
           </div>
+          {club.incompleteSquadFlag && (
+            <div className="text-[11px] text-amber-300 mt-1">
+              Note: Verified first-team squad is incomplete — no fictional players were added.
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -582,15 +587,28 @@ export const FMSquadAndTactics: React.FC<FMSquadAndTacticsProps> = ({
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-bold text-white">{inspectedPlayer.name}</h3>
+                  <h3 className="text-base font-bold text-white">
+                    {inspectedPlayer.shirtNumber ? `#${inspectedPlayer.shirtNumber} ` : ''}
+                    {inspectedPlayer.name}
+                  </h3>
                   <div className="text-xs text-slate-400">
-                    {inspectedPlayer.position} · Age {inspectedPlayer.age} · {inspectedPlayer.nationality} · Foot: {inspectedPlayer.preferredFoot}
-                    {inspectedPlayer.isFictionalFallback ? ' · Squad Depth Profile' : ''}
+                    {inspectedPlayer.position} · Age {inspectedPlayer.age}
+                    {inspectedPlayer.dateOfBirth ? ` (${inspectedPlayer.dateOfBirth})` : ''} · {inspectedPlayer.nationality}
+                    {inspectedPlayer.isAcademyRegen
+                      ? ' · Fictional Academy Regen'
+                      : inspectedPlayer.isFictionalFallback
+                      ? ' · Fictional Player'
+                      : ' · Verified Real Player'}
                   </div>
+                  {inspectedPlayer.loan?.parentClubName && (
+                    <div className="text-[11px] text-sky-300 mt-0.5">
+                      On loan from {inspectedPlayer.loan.parentClubName}
+                    </div>
+                  )}
                 </div>
                 <div className="text-right tabular-nums">
                   <div className="text-xl font-bold text-emerald-400">{inspectedPlayer.overall} OVR</div>
-                  <div className="text-xs text-amber-300">{inspectedPlayer.potential} POT</div>
+                  <div className="text-[10px] text-slate-400">Est. Game Rating · {inspectedPlayer.potential} POT</div>
                 </div>
               </div>
 
@@ -619,6 +637,28 @@ export const FMSquadAndTactics: React.FC<FMSquadAndTacticsProps> = ({
                   </div>
                 ))}
               </div>
+
+              {inspectedPlayer.realWorldStats && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3 text-xs space-y-1">
+                  <div className="text-[10px] uppercase tracking-wide text-emerald-400 font-semibold">
+                    Verified Real-World {inspectedPlayer.realWorldStats.season} Stats
+                  </div>
+                  <div className="flex flex-wrap gap-4 tabular-nums text-slate-200">
+                    <span>Apps: <strong>{inspectedPlayer.realWorldStats.apps}</strong></span>
+                    {inspectedPlayer.position === 'GK' ? (
+                      <span>Saves: <strong>{inspectedPlayer.realWorldStats.saves}</strong></span>
+                    ) : (
+                      <>
+                        <span>Goals: <strong>{inspectedPlayer.realWorldStats.goals}</strong></span>
+                        <span>Assists: <strong>{inspectedPlayer.realWorldStats.assists}</strong></span>
+                        <span>SOT: <strong>{inspectedPlayer.realWorldStats.shotsOnTarget}</strong></span>
+                      </>
+                    )}
+                    <span>YC: <strong>{inspectedPlayer.realWorldStats.yellowCards}</strong></span>
+                    <span>RC: <strong>{inspectedPlayer.realWorldStats.redCards}</strong></span>
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 pt-2 border-t border-slate-800">
                 <span>Value: <strong className="text-white">{formatMoneyShort(inspectedPlayer.marketValueEur, sym)}</strong></span>
@@ -687,8 +727,10 @@ export const FMSquadAndTactics: React.FC<FMSquadAndTacticsProps> = ({
                       )}
                     </td>
                     <td className="py-2.5 px-3 font-medium text-white whitespace-nowrap">
+                      {p.shirtNumber ? <span className="text-slate-500 font-mono mr-1.5">#{p.shirtNumber}</span> : null}
                       {p.name}
                       {club.captainId === p.id ? ' (C)' : ''}
+                      {p.loan?.parentClubName ? ' (L)' : ''}
                       {p.isAcademyRegen ? ' · Regen' : ''}
                     </td>
                     <td className="py-2.5 px-2 font-mono text-sky-300">{p.position}</td>

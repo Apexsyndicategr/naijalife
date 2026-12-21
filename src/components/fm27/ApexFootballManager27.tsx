@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Calendar,
+  Database,
   Newspaper,
   Play,
   Shield,
@@ -41,6 +42,7 @@ import { FMMatchCenter } from './FMMatchCenter';
 import { FMNewsAndProfile } from './FMNewsAndProfile';
 import { FMSquadAndTactics } from './FMSquadAndTactics';
 import { FMTransfersAndClub } from './FMTransfersAndClub';
+import { FMDatabaseSettings } from './FMDatabaseSettings';
 
 interface ApexFootballManager27Props {
   accountUid: string;
@@ -59,6 +61,7 @@ const NAV_ITEMS: { id: FMNavSection; label: string; icon: React.ComponentType<{ 
   { id: 'club', label: 'Club', icon: Wallet },
   { id: 'news', label: 'News', icon: Newspaper },
   { id: 'manager', label: 'Manager', icon: User },
+  { id: 'database', label: 'Database', icon: Database },
 ];
 
 export const ApexFootballManager27: React.FC<ApexFootballManager27Props> = ({
@@ -551,6 +554,14 @@ export const ApexFootballManager27: React.FC<ApexFootballManager27Props> = ({
               save={save}
               mode={activeNav}
               onReplaceSave={(next) => setSave(next)}
+              onShowNotice={(msg) => setNotice(msg)}
+            />
+          ) : activeNav === 'database' ? (
+            <FMDatabaseSettings
+              save={save}
+              onToggleAllowFictional={(allow) =>
+                setSave((prev) => (prev ? { ...prev, allowFictionalPlayers: allow } : prev))
+              }
               onShowNotice={(msg) => setNotice(msg)}
             />
           ) : (

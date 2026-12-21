@@ -3,15 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createClubsRecord, FM_LEAGUES } from '../data/fmLeaguesAndClubs';
 import {
   autoPickClubLineup,
   buildPositionStats,
   calculateMarketValueEur,
   calculateWeeklyWageEur,
-  generateInitialPlayersForClubs,
   getPositionGroup,
 } from '../data/fmPlayerCatalog';
+import {
+  getActiveVerifiedDataset,
+  instantiateClubsAndPlayersFromVerifiedDataset,
+} from './fmDatabaseService';
 import { computeTeamTacticalProfile } from './fmMatchEngine';
 import {
   FMClub,
@@ -321,10 +323,11 @@ export function createNewCareerState(params: {
   managerNationality: string;
   managerAge: number;
   assumeExistingCoach?: boolean;
+  allowFictionalPlayers?: boolean;
 }): FMSaveState {
-  const leagues = FM_LEAGUES.map((l) => ({ ...l }));
-  const clubs = createClubsRecord();
-  const players = generateInitialPlayersForClubs(clubs);
+  const verifiedDataset = getActiveVerifiedDataset();
+  const leagues = verifiedDataset.leagues.map((l) => ({ ...l }));
+  const { clubs, players } = instantiateClubsAndPlayersFromVerifiedDataset(verifiedDataset);
 
   const chosenClub = clubs[params.userClubId] || Object.values(clubs)[0];
   const resolvedManagerName = params.assumeExistingCoach
@@ -438,6 +441,8 @@ export function createNewCareerState(params: {
     transferWindowLabel: 'Summer Window Open',
     seasonEnded: false,
     userClubId: chosenClub.id,
+    allowFictionalPlayers: Boolean(params.allowFictionalPlayers),
+    databaseMeta: verifiedDataset.meta,
     manager,
     leagues,
     clubs,
@@ -1347,7 +1352,8 @@ export function startNextSeason(prev: FMSaveState): FMSaveState {
     }
   });
 
-  // Generate fresh 17-year-old Youth Academy Regens for clubs that lost retirees + user club
+  // Generate clearly-labeled fictional 17yo Academy Regens ONLY if enabled by user preference
+  if (save.allowFictionalPlayers) {
   const regenTargetClubs = Array.from(new Set([...retiredClubs, save.userClubId]));
   const regenPositions: FMPosition[] = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LW', 'RW', 'ST'];
   regenTargetClubs.forEach((cid, idx) => {
@@ -1400,6 +1406,7 @@ export function startNextSeason(prev: FMSaveState): FMSaveState {
     };
     regensAddedCount++;
   });
+  }
 
   // 4. Refresh Season Calendar & Budgets
   const nextYearStart = save.seasonYearStart + 1;

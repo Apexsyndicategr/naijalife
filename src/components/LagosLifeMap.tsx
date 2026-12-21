@@ -81,6 +81,7 @@ import { UserProfile } from '../types/game';
 import { NaijaPhone, PhoneAppType } from './NaijaPhone';
 import { InteriorView } from './InteriorView';
 import { BuyModeModal } from './BuyModeModal';
+import { TopUpModal } from './TopUpModal';
 import { getLocationLogo } from './LagosLifeBuilding';
 import { NaijaCity3DCanvas, NaijaCity3DHandle, HomePOIEntry } from './map3d/NaijaCity3DCanvas';
 import { getStateLocations, getStateLandmarks } from '../data/multiStateLocations';
@@ -283,6 +284,33 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
   const effectiveCAD = minorToMajorNumber(parseMinorString(userProfile?.cadCents, userProfile?.bankCAD || 0));
   const hasOwnedLaptop = (userProfile?.ownedLaptops?.length || 0) > 0;
   const [isLaptopOpen, setIsLaptopOpen] = useState<boolean>(false);
+  const [isTopUpModalOpen, setIsTopUpModalOpen] = useState<boolean>(false);
+  const [topUpVerifyRef, setTopUpVerifyRef] = useState<string | null>(null);
+
+  // Auto-open Top Up modal and verify when returning from hosted card/bank checkout
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const ref =
+        url.searchParams.get('topup_ref') ||
+        url.searchParams.get('reference') ||
+        url.searchParams.get('trxref') ||
+        url.searchParams.get('tx_ref');
+      if (ref && ref.startsWith('NLTP_')) {
+        setTopUpVerifyRef(ref);
+        setIsTopUpModalOpen(true);
+        url.searchParams.delete('topup_ref');
+        url.searchParams.delete('reference');
+        url.searchParams.delete('trxref');
+        url.searchParams.delete('tx_ref');
+        url.searchParams.delete('status');
+        window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // Ignore URL parsing issues
+    }
+  }, []);
   // Three.js Top-Down 3D Aerial Map Controller Ref & HUD Zoom Percentage
   const map3dRef = useRef<NaijaCity3DHandle | null>(null);
   const [zoomPercent, setZoomPercent] = useState<number>(100);
@@ -1402,16 +1430,30 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
             )}
           </button>
 
-          {/* Green Wallet Pill: Live BigInt minor-unit precision for Nigeria (NGN) & Canada (CAD) */}
-          <div
-            className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-0.5 sm:py-1 rounded-full bg-[#1e6f47] text-white font-mono font-black text-[10px] sm:text-xs shadow-md border border-emerald-400/30 shrink-0"
-            title={`Nigeria: ${formatNairaFromKobo(userProfile?.ngnKobo, effectiveNGN)} · Canada: ${formatCadFromCents(userProfile?.cadCents, effectiveCAD)}`}
-          >
-            <span>
-              {activeStateId === 'canada'
-                ? formatCadFromCents(userProfile?.cadCents, effectiveCAD)
-                : formatNairaFromKobo(userProfile?.ngnKobo, effectiveNGN)}
-            </span>
+          {/* Green Wallet Pill + Quick Top Up (+) Button */}
+          <div className="flex items-center gap-1 shrink-0">
+            <div
+              className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-0.5 sm:py-1 rounded-full bg-[#1e6f47] text-white font-mono font-black text-[10px] sm:text-xs shadow-md border border-emerald-400/30 shrink-0"
+              title={`Nigeria: ${formatNairaFromKobo(userProfile?.ngnKobo, effectiveNGN)} · Canada: ${formatCadFromCents(userProfile?.cadCents, effectiveCAD)}`}
+            >
+              <span>
+                {activeStateId === 'canada'
+                  ? formatCadFromCents(userProfile?.cadCents, effectiveCAD)
+                  : formatNairaFromKobo(userProfile?.ngnKobo, effectiveNGN)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setIsTopUpModalOpen(true);
+                triggerSound?.('coin');
+              }}
+              aria-label="Top Up Naija Life Cash"
+              title="Top Up Naija Life Cash (Real-money NGN store)"
+              className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 flex items-center justify-center shadow-md border border-emerald-200/70 transition-all active:scale-90 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[3]" />
+            </button>
           </div>
         </div>
 
@@ -2931,6 +2973,34 @@ export const LagosLifeMap: React.FC<LagosLifeMapProps> = ({
           triggerSound={triggerSound}
         />
       )}
+
+      {/* =========================================================================
+          REAL-MONEY TOP UP MODAL (Shared with Phone -> Top Up App)
+          ========================================================================= */}
+      <TopUpModal
+        isOpen={isTopUpModalOpen}
+        onClose={() => setIsTopUpModalOpen(false)}
+        userProfile={userProfile}
+        moneyNGN={effectiveNGN}
+        initialVerifyRef={topUpVerifyRef}
+        onClearInitialVerifyRef={() => setTopUpVerifyRef(null)}
+        onAccountUpdated={(account) => {
+          if (!account || !userProfile || !onUpdateUserProfile) return;
+          const nextKobo = typeof account.ngnKobo === 'string' ? account.ngnKobo : userProfile.ngnKobo;
+          const nextCad = typeof account.cadCents === 'string' ? account.cadCents : userProfile.cadCents;
+          onUpdateUserProfile({
+            ...userProfile,
+            ngnKobo: nextKobo,
+            cadCents: nextCad,
+            cashNaira: 0,
+            bankNaira: typeof account.bankNaira === 'number' ? account.bankNaira : minorToMajorNumber(parseMinorString(nextKobo, effectiveNGN)),
+            bankCAD: typeof account.bankCAD === 'number' ? account.bankCAD : userProfile.bankCAD,
+            receipts: Array.isArray(account.receipts) ? account.receipts : userProfile.receipts,
+          });
+        }}
+        onShowToast={onShowToast}
+        triggerSound={triggerSound}
+      />
 
       {/* =========================================================================
           NAIJA PHONE MODAL

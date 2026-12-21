@@ -4,11 +4,14 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Shield, Trophy, Users, Wallet } from 'lucide-react';
-import { createClubsRecord, FM_LEAGUES } from '../../data/fmLeaguesAndClubs';
-import { generateInitialPlayersForClubs } from '../../data/fmPlayerCatalog';
-import { FMSaveState } from '../../types/footballManager';
+import { ArrowLeft, CheckCircle2, Database, Shield, Trophy, Users, Wallet } from 'lucide-react';
+import { FMSaveState, FMVerifiedDatabaseMeta } from '../../types/footballManager';
+import {
+  getActiveVerifiedDataset,
+  instantiateClubsAndPlayersFromVerifiedDataset,
+} from '../../utils/fmDatabaseService';
 import { createNewCareerState, formatMoneyShort } from '../../utils/fmWorldEngine';
+import { FMDatabaseSettings } from './FMDatabaseSettings';
 
 interface FMCareerSetupProps {
   accountUid: string;
@@ -23,21 +26,24 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
   onCareerStarted,
   onBackToLibrary,
 }) => {
+  const [dbRevision, setDbRevision] = useState(0);
+  const [showDbSettings, setShowDbSettings] = useState(false);
+
   const previewData = useMemo(() => {
-    const clubs = createClubsRecord();
-    const players = generateInitialPlayersForClubs(clubs);
-    return { clubs, players };
-  }, []);
+    const dataset = getActiveVerifiedDataset();
+    const { clubs, players } = instantiateClubsAndPlayersFromVerifiedDataset(dataset);
+    return { dataset, leagues: dataset.leagues, clubs, players };
+  }, [dbRevision]);
 
   const countries = useMemo(
-    () => Array.from(new Set(FM_LEAGUES.map((l) => l.country))),
-    []
+    () => Array.from(new Set(previewData.leagues.map((l) => l.country))),
+    [previewData.leagues]
   );
 
   const [selectedCountry, setSelectedCountry] = useState<string>('England');
   const countryLeagues = useMemo(
-    () => FM_LEAGUES.filter((l) => l.country === selectedCountry),
-    [selectedCountry]
+    () => previewData.leagues.filter((l) => l.country === selectedCountry),
+    [previewData.leagues, selectedCountry]
   );
 
   const [selectedLeagueId, setSelectedLeagueId] = useState<string>('eng_pl');
@@ -45,8 +51,8 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
     () =>
       countryLeagues.find((l) => l.id === selectedLeagueId) ||
       countryLeagues[0] ||
-      FM_LEAGUES[0],
-    [countryLeagues, selectedLeagueId]
+      previewData.leagues[0],
+    [countryLeagues, selectedLeagueId, previewData.leagues]
   );
 
   const leagueClubs = useMemo(
@@ -78,10 +84,11 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
   const [managerNationality, setManagerNationality] = useState<string>('Nigeria');
   const [managerAge, setManagerAge] = useState<number>(34);
   const [assumeExistingCoach, setAssumeExistingCoach] = useState<boolean>(false);
+  const [allowFictionalPlayers, setAllowFictionalPlayers] = useState<boolean>(false);
 
   const handleSelectCountry = (country: string) => {
     setSelectedCountry(country);
-    const firstLeague = FM_LEAGUES.find((l) => l.country === country);
+    const firstLeague = previewData.leagues.find((l) => l.country === country);
     if (firstLeague) {
       setSelectedLeagueId(firstLeague.id);
       const firstClub = Object.values(previewData.clubs)
@@ -108,6 +115,7 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
       managerNationality,
       managerAge,
       assumeExistingCoach,
+      allowFictionalPlayers,
     });
     onCareerStarted(newSave);
   };
@@ -136,22 +144,39 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
               Apex Football Manager 27
             </h1>
             <div className="text-xs text-slate-400">
-              2026/27 Manager Career Setup · {FM_LEAGUES.length} Leagues · {Object.keys(previewData.clubs).length} Clubs
+              Verified 2026/27 Database · {previewData.leagues.length} Leagues · {previewData.dataset.meta.clubsCount} Clubs · {previewData.dataset.meta.playersCount.toLocaleString()} Real Players
             </div>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleLaunchCareer}
-          className="px-5 py-2.5 text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Start 2026/27 Career
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowDbSettings((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Database className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{showDbSettings ? 'Back to Clubs' : 'Football DB'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleLaunchCareer}
+            className="px-5 py-2.5 text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Start 2026/27 Career
+          </button>
+        </div>
       </header>
 
-      {/* Main Setup Grid */}
+      {/* Main Setup Grid or Database Settings */}
       <div className="flex-1 overflow-y-auto p-6">
+        {showDbSettings ? (
+          <div className="max-w-7xl mx-auto">
+            <FMDatabaseSettings
+              onDatabaseUpdated={(_meta: FMVerifiedDatabaseMeta) => setDbRevision((r) => r + 1)}
+            />
+          </div>
+        ) : (
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Left 7 cols: Country, League, Club Picker */}
           <div className="lg:col-span-7 space-y-5">
@@ -318,21 +343,31 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
 
               {/* Key Players Preview */}
               <div className="border-t border-slate-800 pt-3">
-                <div className="text-xs font-semibold text-slate-400 mb-2">Top Squad Players</div>
-                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                  {clubSquad.slice(0, 8).map((p) => (
+                <div className="flex items-center justify-between mb-2">
+                  <div className="text-xs font-semibold text-slate-400">
+                    Verified 2026/27 Squad ({clubSquad.length} players)
+                  </div>
+                  <span className="text-[10px] text-slate-500">OVR/POT estimated</span>
+                </div>
+                {activeClub.incompleteSquadFlag && (
+                  <div className="mb-2 text-[11px] bg-amber-950/60 border border-amber-500/40 text-amber-200 rounded px-2.5 py-1.5">
+                    Verified squad is incomplete — no fictional players have been added.
+                  </div>
+                )}
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {clubSquad.slice(0, 12).map((p) => (
                     <div
                       key={p.id}
                       className="flex items-center justify-between text-xs bg-slate-950/60 px-2.5 py-1.5 rounded border border-slate-800/80"
                     >
                       <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[10px] text-slate-500 w-6 shrink-0">
+                          {p.shirtNumber ? `#${p.shirtNumber}` : '--'}
+                        </span>
                         <span className="font-mono font-bold text-emerald-400 w-8 shrink-0">
                           {p.position}
                         </span>
                         <span className="text-white font-medium truncate">{p.name}</span>
-                        {p.isFictionalFallback && (
-                          <span className="text-[10px] text-slate-500 shrink-0">(Depth)</span>
-                        )}
                       </div>
                       <div className="flex items-center gap-3 tabular-nums shrink-0">
                         <span className="text-slate-400">{p.age}y</span>
@@ -404,6 +439,16 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
                 </div>
               )}
 
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={allowFictionalPlayers}
+                  onChange={(e) => setAllowFictionalPlayers(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-950 text-emerald-500"
+                />
+                <span>Allow fictional youth regens in future seasons (real 2026/27 squads stay 100% real)</span>
+              </label>
+
               <button
                 type="button"
                 onClick={handleLaunchCareer}
@@ -414,6 +459,7 @@ export const FMCareerSetup: React.FC<FMCareerSetupProps> = ({
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

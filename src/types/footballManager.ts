@@ -111,11 +111,32 @@ export interface FMPlayer {
   morale: number;
   form: 'Supersonic' | 'Good' | 'Average' | 'Poor';
   injury: { type: string; weeksRemaining: number } | null;
-  loan: { parentClubId: string; loanedToClubId: string; weeksRemaining: number } | null;
+  loan: {
+    parentClubId: string;
+    parentClubName?: string;
+    loanedToClubId: string;
+    weeksRemaining: number;
+  } | null;
   isTransferListed: boolean;
   isLoanListed: boolean;
   isFictionalFallback: boolean;
   isAcademyRegen?: boolean;
+  shirtNumber?: number;
+  dateOfBirth?: string;
+  isRetired?: boolean;
+  dataSource?: string;
+  ratingEstimated?: boolean;
+  realWorldStats?: {
+    season: string;
+    apps: number;
+    subIns: number;
+    goals: number;
+    assists: number;
+    shotsOnTarget: number;
+    saves: number;
+    yellowCards: number;
+    redCards: number;
+  };
   roleStatus: 'Key' | 'First Team' | 'Rotation' | 'Prospect';
   seasonStats: FMPlayerSeasonStats;
   careerStats: {
@@ -154,6 +175,10 @@ export interface FMClub {
   penaltyTakerId: string | null;
   freeKickTakerId: string | null;
   cornerTakerId: string | null;
+  incompleteSquadFlag?: boolean;
+  verifiedPlayerCount?: number;
+  badgeUrl?: string;
+  externalTeamId?: string;
 }
 
 export interface FMLeague {
@@ -436,6 +461,93 @@ export interface FMLiveMatchState {
   finalRatings: Record<string, number>;
 }
 
+export interface FMDatabaseValidationCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  issueCount: number;
+  details: string;
+}
+
+export interface FMVerifiedDatabaseMeta {
+  seasonLabel: string;
+  lastVerifiedIso: string;
+  sourceName: string;
+  providerConfigured: boolean;
+  providerName: string;
+  validationStatus: 'verified' | 'failed';
+  leaguesCount: number;
+  clubsCount: number;
+  playersCount: number;
+  incompleteClubsCount: number;
+  checks: FMDatabaseValidationCheck[];
+}
+
+export interface FMVerifiedClubRecord {
+  id: string;
+  externalId?: string;
+  name: string;
+  shortName: string;
+  leagueId: string;
+  country: string;
+  tier: 1 | 2;
+  primaryColor: string;
+  secondaryColor: string;
+  stadiumName: string;
+  stadiumCapacity: number;
+  reputation: number;
+  startingManager: string;
+  managerIsVerified: boolean;
+  objective: string;
+  transferBudgetEur: number;
+  wageBudgetWeeklyEur: number;
+  formation: FMFormation;
+  playingStyle: FMPlayingStyle;
+  mentality: FMMentality;
+  badgeUrl?: string;
+  incompleteSquadFlag?: boolean;
+}
+
+export interface FMVerifiedPlayerRecord {
+  id: string;
+  clubId: string;
+  name: string;
+  age: number;
+  dateOfBirth?: string;
+  nationality: string;
+  position: FMPosition;
+  shirtNumber?: number;
+  preferredFoot: 'Right' | 'Left' | 'Both';
+  overall: number;
+  potential: number;
+  contractYears?: number;
+  isLoaned?: boolean;
+  parentClubId?: string;
+  parentClubName?: string;
+  isRetired?: boolean;
+  isFictional?: boolean;
+  dataSource: string;
+  ratingEstimated: boolean;
+  realWorldStats?: {
+    season: string;
+    apps: number;
+    subIns: number;
+    goals: number;
+    assists: number;
+    shotsOnTarget: number;
+    saves: number;
+    yellowCards: number;
+    redCards: number;
+  };
+}
+
+export interface FMVerifiedFootballDataset {
+  meta: FMVerifiedDatabaseMeta;
+  leagues: FMLeague[];
+  clubs: FMVerifiedClubRecord[];
+  players: FMVerifiedPlayerRecord[];
+}
+
 export interface FMSaveState {
   version: number;
   accountUid: string;
@@ -449,6 +561,8 @@ export interface FMSaveState {
   transferWindowLabel: string;
   seasonEnded: boolean;
   userClubId: string;
+  allowFictionalPlayers?: boolean;
+  databaseMeta?: FMVerifiedDatabaseMeta;
   manager: FMManagerProfile;
   leagues: FMLeague[];
   clubs: Record<string, FMClub>;
@@ -474,4 +588,6 @@ export type FMNavSection =
   | 'transfers'
   | 'club'
   | 'news'
-  | 'manager';
+  | 'manager'
+  | 'database';
+

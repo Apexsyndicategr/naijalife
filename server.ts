@@ -37,6 +37,9 @@ import { BANK_CATALOG, bankingEngine } from './src/server/bankingEngine.ts';
 import { hotelEngine } from './src/server/hotelEngine.ts';
 import { airlineEngine } from './src/server/airlineEngine.ts';
 import { ElectricityEngine } from './src/server/electricityEngine.ts';
+import { TopUpEngine } from './src/server/topUpEngine.ts';
+import { syncVerified2026_27Database } from './src/server/footballDataSync.ts';
+import { validateVerifiedFootballDataset } from './src/utils/fmDatabaseValidator.ts';
 import {
   OWNER_INITIAL_CAD_CENTS,
   OWNER_INITIAL_NGN_KOBO,
@@ -52,7 +55,16 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '100mb' }));
+app.use(
+  express.json({
+    limit: '100mb',
+    verify: (req: any, _res, buf) => {
+      if (req.originalUrl && String(req.originalUrl).startsWith('/api/topup/webhook/')) {
+        req.rawBody = Buffer.from(buf);
+      }
+    },
+  })
+);
 app.use(express.urlencoded({ limit: '100mb', extended: true }));
 
 // Enable CORS and popup opener compatibility for cross-origin and multi-device access
@@ -755,6 +767,7 @@ app.post('/api/nepa/toggle', async (req, res) => {
 // 7. AUTHORITATIVE SERVER ECONOMY, BIGINT MINOR UNITS, TRANSFERS & IMMIGRATION
 // =========================================================================
 const economyEngine = new EconomyEngine(DB_DIR);
+const topUpEngine = new TopUpEngine(DB_DIR, economyEngine);
 const naijaChatEngine = new NaijaChatEngine(DB_DIR);
 const familyEngine = new FamilyEngine(DB_DIR);
 const civicMarketEngine = new CivicAndMarketEngine(DB_DIR);
@@ -3732,6 +3745,395 @@ app.get('/api/weather', async (req, res) => {
     console.warn('Weather API upstream failed:', err);
     return res.status(502).json({ ok: false, error: 'Weather service unavailable' });
   }
+});
+
+// =========================================================================
+// APEX FOOTBALL MANAGER 27 — VERIFIED 2026/27 FOOTBALL DATABASE API
+// =========================================================================
+const FM_DB_PATH = path.resolve(__dirname, 'src', 'data', 'verifiedFootballSnapshot2026_27.json');
+let fmRefreshInFlight = false;
+let fmLastRefreshMs = 0;
+
+function readServerFootballSnapshot() {
+  if (!fs.existsSync(FM_DB_PATH)) return null;
+  const raw = fs.readFileSync(FM_DB_PATH, 'utf-8');
+  return JSON.parse(raw);
+}
+
+app.get('/api/football-db/meta', (_req, res) => {
+  try {
+    const snap = readServerFootballSnapshot();
+    const providerKeyConfigured = Boolean(process.env.FOOTBALL_DATA_API_KEY?.trim());
+    if (!snap) {
+      return res.status(404).json({ ok: false, error: 'Verified football snapshot not found.' });
+    }
+    return res.json({
+      ok: true,
+      meta: snap.meta,
+      providerKeyConfigured,
+    });
+  } catch (err) {
+    console.error('Football DB meta error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed reading football database metadata.' });
+  }
+});
+
+app.get('/api/football-db/dataset', (_req, res) => {
+  try {
+    const snap = readServerFootballSnapshot();
+    if (!snap) {
+      return res.status(404).json({ ok: false, error: 'Verified football snapshot not found.' });
+    }
+    return res.json({ ok: true, dataset: snap });
+  } catch (err) {
+    console.error('Football DB dataset error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed reading football database dataset.' });
+  }
+});
+
+app.post('/api/football-db/refresh', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(401).json({ ok: false, error: 'Sign in required to refresh the live football database.' });
+  }
+
+  const now = Date.now();
+  if (fmRefreshInFlight) {
+    return res.status(429).json({ ok: false, error: 'A football database sync is already running. Please wait.' });
+  }
+  if (now - fmLastRefreshMs < 3 * 60 * 1000) {
+    const waitSec = Math.ceil((3 * 60 * 1000 - (now - fmLastRefreshMs)) / 1000);
+    return res.status(429).json({
+      ok: false,
+      error: `Database was just refreshed. Try again in ${waitSec}s.`,
+    });
+  }
+
+  fmRefreshInFlight = true;
+  try {
+    const dataset = await syncVerified2026_27Database({
+      footballDataApiKey: process.env.FOOTBALL_DATA_API_KEY,
+      includeMatchLineups: true,
+    });
+    const validation = validateVerifiedFootballDataset(dataset);
+    if (!validation.passed) {
+      return res.status(422).json({
+        ok: false,
+        error: validation.summary,
+        checks: validation.checks,
+      });
+    }
+    dataset.meta.validationStatus = 'verified';
+    dataset.meta.checks = validation.checks;
+    dataset.meta.incompleteClubsCount = validation.incompleteClubIds.length;
+
+    const tmpPath = `${FM_DB_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(dataset), 'utf-8');
+    fs.renameSync(tmpPath, FM_DB_PATH);
+    fmLastRefreshMs = Date.now();
+
+    return res.json({ ok: true, dataset });
+  } catch (err) {
+    console.error('Football DB refresh error:', err);
+    return res.status(502).json({
+      ok: false,
+      error: 'Live football data provider temporarily unavailable. Existing verified snapshot kept intact.',
+    });
+  } finally {
+    fmRefreshInFlight = false;
+  }
+});
+
+// =========================================================================
+// REAL-MONEY TOP UP SYSTEM (Paystack / Flutterwave · Server-Verified Only)
+// =========================================================================
+
+// Public Top Up config (enabled packages, gateway mode, masked settlement summary — ZERO secrets)
+app.get('/api/topup/config', (_req, res) => {
+  return res.json({ ok: true, config: topUpEngine.getPublicConfig() });
+});
+
+// Helper: ensure authenticated player has an initialized server economy account before checkout/credit
+function ensureTopUpEconomyAccount(user: {
+  uid: string;
+  email: string;
+  username?: string;
+}): ServerEconomyAccount {
+  const existing = economyEngine.store.accountsByUid[user.uid];
+  if (existing) {
+    ensureAccountMinorUnits(existing, Boolean(existing.isOwner));
+    return existing;
+  }
+  const cleanUser = String(user.username || user.email.split('@')[0] || 'citizen')
+    .replace(/[^a-zA-Z0-9_.-]/g, '')
+    .slice(0, 24) || 'citizen';
+  const created = economyEngine.ensureAccount({
+    uid: user.uid,
+    username: cleanUser,
+    isOwner: user.email === OWNER_EMAIL && cleanUser.toLowerCase() === OWNER_USERNAME,
+  });
+  economyEngine.save();
+  return created;
+}
+
+// Initiate real-money checkout session (hosted debit card or bank transfer)
+app.post('/api/topup/initiate', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(tokenRes.status || 401).json({ ok: false, error: tokenRes.error || 'Authentication required.' });
+  }
+
+  const { packageId, paymentMethod, guardianConfirmed, returnUrl } = req.body || {};
+  if (!packageId || typeof packageId !== 'string') {
+    return res.status(400).json({ ok: false, error: 'Please select a valid top-up package.' });
+  }
+
+  const method = paymentMethod === 'bank_transfer' ? 'bank_transfer' : paymentMethod === 'card' ? 'card' : null;
+  if (!method) {
+    return res.status(400).json({ ok: false, error: 'Invalid payment method selected.' });
+  }
+
+  const userFields = await fetchFirestoreUserFields(tokenRes.user.uid, tokenRes.user.idToken);
+  if (userFields?.accountStatus === 'suspended') {
+    return res.status(403).json({ ok: false, error: 'Suspended accounts cannot initiate purchases.' });
+  }
+
+  const acc = ensureTopUpEconomyAccount({
+    uid: tokenRes.user.uid,
+    email: tokenRes.user.email,
+    username: userFields?.usernameLower,
+  });
+
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+  const fallbackOrigin = `${proto}://${host}`;
+
+  const result = await topUpEngine.initiateCheckout({
+    uid: tokenRes.user.uid,
+    username: acc.username,
+    email: tokenRes.user.email,
+    packageId,
+    paymentMethod: method,
+    guardianConfirmed: guardianConfirmed === true,
+    returnUrl: typeof returnUrl === 'string' ? returnUrl : undefined,
+    fallbackOrigin,
+  });
+
+  if (!result.ok) {
+    return res.status(result.status || 400).json({
+      ok: false,
+      error: result.error,
+      gatewayConfigured: result.gatewayConfigured,
+      transaction: result.transaction,
+    });
+  }
+
+  return res.json({
+    ok: true,
+    transaction: result.transaction,
+    checkoutUrl: result.checkoutUrl,
+  });
+});
+
+// Independently verify payment with gateway and idempotently credit account
+app.post('/api/topup/verify', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(tokenRes.status || 401).json({ ok: false, error: tokenRes.error || 'Authentication required.' });
+  }
+
+  const reference = String(req.body?.reference || '').trim();
+  if (!reference || reference.length > 100) {
+    return res.status(400).json({ ok: false, error: 'Valid transaction reference is required.' });
+  }
+
+  const existingTx = topUpEngine.getTransactionByReference(reference);
+  if (!existingTx) {
+    return res.status(404).json({ ok: false, error: 'Transaction reference not found.' });
+  }
+  if (existingTx.uid !== tokenRes.user.uid) {
+    const ownerCheck = await verifyStrictOwnerToken(req);
+    if (!ownerCheck.ok) {
+      return res.status(403).json({ ok: false, error: 'Unauthorized to access this transaction.' });
+    }
+  }
+
+  const result = await topUpEngine.verifyTransactionWithProvider(reference);
+  if (!result.ok) {
+    return res.status(400).json({
+      ok: false,
+      error: result.error,
+      transaction: result.transaction,
+    });
+  }
+
+  return res.json({
+    ok: true,
+    alreadyProcessed: Boolean(result.alreadyProcessed),
+    transaction: result.transaction,
+    account: result.account,
+  });
+});
+
+// Player marks their own pending checkout as cancelled (never affects already credited transactions)
+app.post('/api/topup/cancel', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(tokenRes.status || 401).json({ ok: false, error: tokenRes.error || 'Authentication required.' });
+  }
+  const reference = String(req.body?.reference || '').trim();
+  if (!reference) {
+    return res.status(400).json({ ok: false, error: 'Reference is required.' });
+  }
+  const result = topUpEngine.markCancelledByPlayer(reference, tokenRes.user.uid);
+  if (!result.ok) {
+    return res.status(result.error === 'Unauthorized.' ? 403 : 404).json(result);
+  }
+  return res.json(result);
+});
+
+// Authenticated player's own Top Up transaction history
+app.get('/api/topup/history', async (req, res) => {
+  const tokenRes = await verifyFirebaseIdToken(req);
+  if (!tokenRes.ok || !tokenRes.user) {
+    return res.status(tokenRes.status || 401).json({ ok: false, error: tokenRes.error || 'Authentication required.' });
+  }
+  const transactions = topUpEngine.getPlayerTransactions(tokenRes.user.uid);
+  const acc = economyEngine.store.accountsByUid[tokenRes.user.uid];
+  return res.json({
+    ok: true,
+    transactions,
+    account: acc || null,
+  });
+});
+
+// Cryptographically verified Paystack Webhook (HMAC-SHA512 over raw request body)
+app.post('/api/topup/webhook/paystack', (req: any, res) => {
+  const signature = req.headers['x-paystack-signature'];
+  const rawBody: Buffer | undefined = req.rawBody;
+  if (!rawBody || typeof signature !== 'string') {
+    return res.status(401).json({ ok: false, error: 'Missing webhook signature or raw payload.' });
+  }
+  if (!topUpEngine.verifyPaystackWebhookSignature(rawBody, signature)) {
+    return res.status(401).json({ ok: false, error: 'Invalid Paystack webhook signature.' });
+  }
+  const result = topUpEngine.handlePaystackWebhookPayload(req.body);
+  return res.status(200).json({ ok: result.ok, ignored: Boolean(result.ignored) });
+});
+
+// Verified Flutterwave Webhook (constant-time verif-hash check)
+app.post('/api/topup/webhook/flutterwave', (req, res) => {
+  const verifHash = req.headers['verif-hash'];
+  if (typeof verifHash !== 'string' || !topUpEngine.verifyFlutterwaveWebhookHash(verifHash)) {
+    return res.status(401).json({ ok: false, error: 'Invalid Flutterwave webhook signature.' });
+  }
+  const result = topUpEngine.handleFlutterwaveWebhookPayload(req.body);
+  return res.status(200).json({ ok: result.ok, ignored: Boolean(result.ignored) });
+});
+
+// ---------------- OWNER-ONLY TOP UP ADMINISTRATION ----------------
+
+app.get('/api/topup/admin/overview', async (req, res) => {
+  const owner = await verifyStrictOwnerToken(req);
+  if (!owner.ok) {
+    return res.status(owner.status || 403).json({ ok: false, error: owner.error });
+  }
+  const search = typeof req.query.search === 'string' ? req.query.search : '';
+  const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+  return res.json({ ok: true, overview: topUpEngine.getAdminOverview({ search, status }) });
+});
+
+app.post('/api/topup/admin/toggle', async (req, res) => {
+  const owner = await verifyStrictOwnerToken(req);
+  if (!owner.ok || !owner.uid || !owner.email || !owner.usernameLower) {
+    return res.status(owner.status || 403).json({ ok: false, error: owner.error });
+  }
+  const enabled = Boolean(req.body?.enabled);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : undefined;
+  const topUpEnabled = topUpEngine.setTopUpEnabled({
+    enabled,
+    reason,
+    actorUid: owner.uid,
+    actorUsername: owner.usernameLower,
+    actorEmail: owner.email,
+  });
+  return res.json({ ok: true, topUpEnabled });
+});
+
+app.patch('/api/topup/admin/packages/:packageId', async (req, res) => {
+  const owner = await verifyStrictOwnerToken(req);
+  if (!owner.ok || !owner.uid || !owner.email || !owner.usernameLower) {
+    return res.status(owner.status || 403).json({ ok: false, error: owner.error });
+  }
+  const { label, realPriceNGN, virtualCashNGN, bonusCashNGN, badge, enabled } = req.body || {};
+  const result = topUpEngine.updatePackage({
+    packageId: req.params.packageId,
+    label,
+    realPriceNGN,
+    virtualCashNGN,
+    bonusCashNGN,
+    badge,
+    enabled,
+    actorUid: owner.uid,
+    actorUsername: owner.usernameLower,
+    actorEmail: owner.email,
+  });
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  return res.json(result);
+});
+
+app.patch('/api/topup/admin/settlement', async (req, res) => {
+  const owner = await verifyStrictOwnerToken(req);
+  if (!owner.ok || !owner.uid || !owner.email || !owner.usernameLower) {
+    return res.status(owner.status || 403).json({ ok: false, error: owner.error });
+  }
+  const { bankName, accountNumber, accountName, ownershipVerified } = req.body || {};
+  const result = topUpEngine.updateSettlementConfig({
+    bankName,
+    accountNumber,
+    accountName,
+    ownershipVerified,
+    actorUid: owner.uid,
+    actorUsername: owner.usernameLower,
+    actorEmail: owner.email,
+  });
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  return res.json(result);
+});
+
+app.post('/api/topup/admin/transactions/:reference/verify', async (req, res) => {
+  const owner = await verifyStrictOwnerToken(req);
+  if (!owner.ok) {
+    return res.status(owner.status || 403).json({ ok: false, error: owner.error });
+  }
+  const result = await topUpEngine.verifyTransactionWithProvider(req.params.reference);
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  return res.json(result);
+});
+
+app.post('/api/topup/admin/transactions/:reference/refund', async (req, res) => {
+  const owner = await verifyStrictOwnerToken(req);
+  if (!owner.ok || !owner.uid || !owner.email || !owner.usernameLower) {
+    return res.status(owner.status || 403).json({ ok: false, error: owner.error });
+  }
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+  const result = topUpEngine.adminRefundTransaction({
+    reference: req.params.reference,
+    reason,
+    actorUid: owner.uid,
+    actorUsername: owner.usernameLower,
+    actorEmail: owner.email,
+  });
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  return res.json(result);
 });
 
 // Health check endpoint

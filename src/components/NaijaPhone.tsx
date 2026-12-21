@@ -195,6 +195,8 @@ import { MyAirlinePhoneApp } from './MyAirlinePhoneApp';
 import { PlayerFlightBookingApp } from './PlayerFlightBookingApp';
 import { ElectricityPhoneApp } from './ElectricityPhoneApp';
 import { GamesPhoneApp } from './fm27/GamesPhoneApp';
+import { TopUpView } from './TopUpView';
+import { OwnerTopUpAdminPanel } from './OwnerTopUpAdminPanel';
 import { ownerToggleNepaGrid } from '../services/electricityService';
 import { WeatherLightSnapshot } from '../utils/electricitySimulation';
 import { LAPTOP_CATALOG, LaptopCatalogItem } from '../data/laptopCatalog';
@@ -379,6 +381,7 @@ export type PhoneAppType =
   | 'inventory'
   | 'electricity'
   | 'games'
+  | 'topup'
   | 'settings';
 
 export interface CommunityFeedbackTicket {
@@ -747,6 +750,7 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
   const [isGlobalServerSyncing, setIsGlobalServerSyncing] = useState<boolean>(false);
   const [globalServerSyncPct, setGlobalServerSyncPct] = useState<number>(0);
   const [isNepaControlRoomOpen, setIsNepaControlRoomOpen] = useState<boolean>(false);
+  const [isTopUpAdminOpen, setIsTopUpAdminOpen] = useState<boolean>(false);
   const [nepaControlGrid, setNepaControlGrid] = useState<Record<string, { name: string; lightOn: boolean; voltage: number; megawatt: number }>>({});
   const [isPlayersRegistryModalOpen, setIsPlayersRegistryModalOpen] = useState<boolean>(false);
   const [playersRegistryList, setPlayersRegistryList] = useState<RegistryCitizenEntry[]>([]);
@@ -1542,6 +1546,8 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                 ? 'ELECTRICITY & NEPA'
                 : currentApp === 'games'
                 ? 'GAMES'
+                : currentApp === 'topup'
+                ? 'TOP UP'
                 : currentApp === 'family'
                 ? 'FAMILY'
                 : currentApp.toUpperCase()}
@@ -1611,6 +1617,13 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                             <CreditCard className="w-6 h-6 text-white drop-shadow" />
                           </div>
                           <span className="text-[10px] font-bold text-zinc-200 group-hover:text-emerald-300 transition-colors">BANK</span>
+                        </div>
+
+                        <div onClick={() => setCurrentApp('topup')} className="flex flex-col items-center gap-1 cursor-pointer group">
+                          <div className={`${appIconShape} bg-gradient-to-br from-amber-400 via-emerald-500 to-teal-900 flex items-center justify-center group-hover:scale-108 transition-transform border border-emerald-300/60 shadow-[0_0_12px_rgba(16,185,129,0.35)]`}>
+                            <Sparkles className="w-6 h-6 text-white drop-shadow" />
+                          </div>
+                          <span className="text-[10px] font-black text-emerald-300 group-hover:text-emerald-200 transition-colors">Top Up</span>
                         </div>
 
                         <div onClick={() => setCurrentApp('business')} className="flex flex-col items-center gap-1 cursor-pointer group">
@@ -1988,6 +2001,30 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
             {currentApp === 'games' && (
               <GamesPhoneApp
                 userProfile={userProfile}
+                triggerSound={triggerSound}
+              />
+            )}
+
+            {currentApp === 'topup' && (
+              <TopUpView
+                compact
+                userProfile={userProfile}
+                moneyNGN={moneyNGN}
+                onAccountUpdated={(account) => {
+                  if (!account || !userProfile) return;
+                  const nextKobo = typeof account.ngnKobo === 'string' ? account.ngnKobo : userProfile.ngnKobo;
+                  const nextCad = typeof account.cadCents === 'string' ? account.cadCents : userProfile.cadCents;
+                  persistProfileUpdate({
+                    ...userProfile,
+                    ngnKobo: nextKobo,
+                    cadCents: nextCad,
+                    cashNaira: 0,
+                    bankNaira: typeof account.bankNaira === 'number' ? account.bankNaira : userProfile.bankNaira,
+                    bankCAD: typeof account.bankCAD === 'number' ? account.bankCAD : userProfile.bankCAD,
+                    receipts: Array.isArray(account.receipts) ? account.receipts : userProfile.receipts,
+                  });
+                }}
+                onShowToast={onShowToast}
                 triggerSound={triggerSound}
               />
             )}
@@ -6662,6 +6699,18 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
                         <Zap className="w-3.5 h-3.5 text-yellow-400" />
                         <span>NEPA National Control Room</span>
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsTopUpAdminOpen(true);
+                          triggerSound?.('coin');
+                        }}
+                        className="w-full py-2 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-300 font-bold text-xs cursor-pointer border border-emerald-500/40 flex items-center justify-center gap-2"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Top Up &amp; Payments Admin</span>
+                      </button>
                     </div>
 
                     {/* SERVER RADIO BROADCAST PANEL */}
@@ -8668,6 +8717,14 @@ export const NaijaPhone: React.FC<NaijaPhoneProps> = ({
               </div>
             );
           })()}
+
+          {isTopUpAdminOpen && checkIsOwner(userProfile) && (
+            <OwnerTopUpAdminPanel
+              isOpen={isTopUpAdminOpen}
+              onClose={() => setIsTopUpAdminOpen(false)}
+              onShowToast={onShowToast}
+            />
+          )}
 
           {isNepaControlRoomOpen && checkIsOwner(userProfile) && (
             <div className="absolute inset-0 z-50 bg-black/95 backdrop-blur-md flex flex-col p-4 text-left animate-in fade-in duration-150">

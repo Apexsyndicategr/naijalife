@@ -4053,6 +4053,42 @@ export default function App() {
           triggerSound('coin');
         }
       }
+      if (evt.type === 'topup:credited' || evt.type === 'topup:refunded') {
+        if (evt.ngnKobo) {
+          setCurrentUser((prev) => {
+            if (!prev) return prev;
+            const nextReceipts = evt.receipt
+              ? [evt.receipt, ...(Array.isArray(prev.receipts) ? prev.receipts.filter((r) => r.id !== evt.receipt.id) : [])].slice(0, 500)
+              : prev.receipts;
+            const updated = ensureProfileWithMinorUnits({
+              ...prev,
+              ngnKobo: String(evt.ngnKobo),
+              cadCents: evt.cadCents ? String(evt.cadCents) : prev.cadCents,
+              cashNaira: 0,
+              bankNaira: minorToMajorNumber(String(evt.ngnKobo)),
+              receipts: nextReceipts,
+            });
+            setWallet((w) => ({
+              ...w,
+              NGN: minorToMajorNumber(updated.ngnKobo || '0'),
+              CAD: minorToMajorNumber(updated.cadCents || '0'),
+            }));
+            saveSession(updated);
+            return updated;
+          });
+        }
+        if (evt.type === 'topup:credited') {
+          showToast(
+            `Top Up credited! +₦${Number(evt.totalVirtualCashNGN || 0).toLocaleString()} added to your balance.`
+          );
+          triggerSound('coin');
+        } else {
+          showToast(
+            `Top Up refunded (Ref: ${evt.reference}). Adjusted -₦${Number(evt.debitedVirtualNGN || 0).toLocaleString()} from your balance.`
+          );
+          triggerSound('alert');
+        }
+      }
       if (evt.type === 'street:world_event' && evt.event) {
         setSharedStreetEvent(evt.event as SharedWorldStreetEvent);
       }
